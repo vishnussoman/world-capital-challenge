@@ -1,4 +1,4 @@
-# World Capital Challenge
+# Atlas Quest: World Capitals
 
 An interactive world geography quiz and map explorer built with React, TypeScript, Vite, D3 Geo projections, and a Capacitor + Google AdMob monetization layer ready for Google Play Store publishing.
 
@@ -37,7 +37,7 @@ When you are ready to monetize and publish on the Google Play Store, follow the 
 1. In the AdMob sidebar, click **Apps → Add app**.
 2. Choose **Android** as the platform.
 3. For *"Is the app listed on a supported app store?"*, select **No** (you can link it to Google Play right after publishing).
-4. Enter the app name: **World Capital Challenge**.
+4. Enter the app name: **Atlas Quest: World Capitals**.
 5. Click **Add App**.
 6. Copy and save your **AdMob App ID** — it looks like:
    ```text
@@ -141,7 +141,7 @@ Before submitting your `.aab` to Google Play:
 
 Once you complete Steps 1–3, these are the 4 values to plug in (or share to configure):
 
-1. **Android Package ID** (currently `com.worldcapitalchallenge.app` in `capacitor.config.ts`)
+1. **Android Package ID** (currently `com.atlasquest.worldcapitals` in `capacitor.config.ts`)
 2. **AdMob App ID** (`ca-app-pub-XXXX~YYYY`)
 3. **Banner Ad Unit ID** (`ca-app-pub-XXXX/ZZZZ`)
 4. **Interstitial Ad Unit ID** (`ca-app-pub-XXXX/ZZZZ`)

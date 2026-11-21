@@ -2,9 +2,9 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  * 
- * World Capital Challenge - Master Application Entry Point
- * Implements Android Jetpack Compose simulator, vector GeoJSON map,
- * and complete Android Studio project center.
+ * Atlas Quest: World Capitals - Master Application Entry Point
+ * Implements responsive web & Android Capacitor layout, vector GeoJSON map,
+ * sequential stage progression, and offline geography mastery.
  */
 
 import React, { useState, useEffect } from 'react';
@@ -78,8 +78,14 @@ export default function App() {
     return () => clearInterval(timer);
   }, []);
 
+  const handleStatsUpdated = (stats: PlayerStats) => {
+    setPlayerStats(stats);
+    setDifficulty(prev => (prev > stats.highestUnlockedStage ? stats.highestUnlockedStage : prev));
+  };
+
   const handleLaunchSingleCountryQuiz = (country: CountryGeoFeature) => {
-    setDifficulty(country.difficulty);
+    const allowedStage = Math.min(country.difficulty, playerStats.highestUnlockedStage) as 1 | 2 | 3 | 4;
+    setDifficulty(allowedStage);
     setGameMode('dual');
     setRegion('All');
     setIsDailyChallenge(false);
@@ -97,7 +103,7 @@ export default function App() {
             <Globe2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-400" />
           </div>
           <span className="text-sm sm:text-base font-extrabold tracking-tight text-white">
-            World Capital <span className="text-amber-400">Challenge</span>
+            Atlas <span className="text-amber-400">Quest</span>
           </span>
         </div>
 
@@ -269,12 +275,18 @@ export default function App() {
                     region={region}
                     isDailyChallenge={isDailyChallenge}
                     initialCountry={initialQuizCountry}
+                    highestUnlockedStage={playerStats.highestUnlockedStage}
                     onExit={() => {
                       setInitialQuizCountry(null);
                       setIsDailyChallenge(false);
                       setGameScreen('home');
                     }}
-                    onStatsUpdated={stats => setPlayerStats(stats)}
+                    onStatsUpdated={handleStatsUpdated}
+                    onAdvanceToStage={nextStage => {
+                      setIsDailyChallenge(false);
+                      setInitialQuizCountry(null);
+                      setDifficulty(nextStage);
+                    }}
                   />
                 )}
 
@@ -290,7 +302,7 @@ export default function App() {
                   <StatsScreen
                     stats={playerStats}
                     onBack={() => setGameScreen('home')}
-                    onStatsUpdated={stats => setPlayerStats(stats)}
+                    onStatsUpdated={handleStatsUpdated}
                   />
                 )}
 

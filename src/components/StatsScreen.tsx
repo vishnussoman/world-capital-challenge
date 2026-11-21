@@ -227,30 +227,55 @@ export const StatsScreen: React.FC<StatsScreenProps> = ({
           </div>
         </section>
 
-        {/* High Scores by Difficulty Tier */}
+        {/* Stage Progression & High Scores */}
         <section className="space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <h3 className="text-xs font-semibold text-slate-200 uppercase tracking-wider flex items-center gap-2">
               <Trophy className="w-3.5 h-3.5 text-amber-400" />
-              <span>High Scores by Difficulty</span>
+              <span>Stage Progression &amp; High Scores</span>
             </h3>
+            <span className="text-xs font-mono text-slate-400 tabular-nums">
+              {stats.highestUnlockedStage} / 4 unlocked
+            </span>
           </div>
 
           <div className="grid grid-cols-2 @2xl:grid-cols-4 gap-3">
             {([1, 2, 3, 4] as const).map(diff => {
               const config = DIFFICULTY_CONFIG[diff];
               const score = stats.highScores[diff] || 0;
+              const isLocked = diff > stats.highestUnlockedStage;
+              const prevStage = diff > 1 ? DIFFICULTY_CONFIG[(diff - 1) as 1 | 2 | 3] : null;
               return (
                 <div
                   key={diff}
-                  className="p-3.5 rounded-2xl bg-slate-900/60 border border-slate-800/90"
+                  className={`p-3.5 rounded-2xl border ${
+                    isLocked
+                      ? 'bg-slate-900/35 border-slate-800/60 opacity-75'
+                      : 'bg-slate-900/70 border-slate-800/90'
+                  }`}
                 >
-                  <div className="text-xs font-medium text-slate-400">
-                    {diff === 4 ? 'World Master' : config.label}
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                      Stage {config.stageNumber}
+                    </span>
+                    {isLocked ? (
+                      <Lock className="w-3 h-3 text-slate-500 shrink-0" />
+                    ) : (
+                      <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" />
+                    )}
                   </div>
-                  <div className="font-mono text-xl font-bold text-amber-400 mt-1 tabular-nums">
-                    {score.toLocaleString()}
+                  <div className="text-xs font-bold text-slate-100 mt-0.5 truncate">
+                    {diff === 4 ? 'Atlas Legend' : config.label}
                   </div>
+                  {isLocked && prevStage ? (
+                    <div className="text-[11px] text-slate-400 mt-1.5 leading-snug">
+                      Reach {config.unlockMinAccuracy}%+ in {prevStage.label}
+                    </div>
+                  ) : (
+                    <div className="font-mono text-xl font-bold text-amber-400 mt-1 tabular-nums">
+                      {score.toLocaleString()}
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -321,7 +346,7 @@ export const StatsScreen: React.FC<StatsScreenProps> = ({
                       <span>
                         {item.mode === 'daily_challenge'
                           ? 'Daily Challenge'
-                          : DIFFICULTY_CONFIG[item.difficulty].label}
+                          : DIFFICULTY_CONFIG[item.difficulty].fullLabel}
                       </span>
                       <span className="text-slate-600" aria-hidden="true">·</span>
                       <span className="text-emerald-400 font-mono tabular-nums">{item.accuracy}% Accuracy</span>

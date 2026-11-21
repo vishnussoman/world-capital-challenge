@@ -52,42 +52,57 @@ export const CONTINENT_PRESETS: ContinentPreset[] = [
   { name: 'oceania', label: 'Oceania', centroid: [142, -26], scale: 2.4 }
 ];
 
-// Difficulty configurations
+// Progressive Challenge Stage configurations (unlocked sequentially)
 export const DIFFICULTY_CONFIG = {
   1: {
-    label: 'Easy',
-    description: 'Major iconic countries with relaxed 60s timer',
+    stageNumber: 1,
+    label: 'Voyager',
+    fullLabel: 'Stage 1 · Voyager',
+    tierHint: 'Easy',
+    unlockMinAccuracy: 0,
+    description: '26 iconic nations with a relaxed 60s timer',
     timePerQuestion: 60,
     pointsPerCorrect: 100,
     hintCost: 20,
     maxHints: 3
   },
   2: {
-    label: 'Medium',
-    description: 'Diverse countries across all continents with 45s timer',
+    stageNumber: 2,
+    label: 'Explorer',
+    fullLabel: 'Stage 2 · Explorer',
+    tierHint: 'Medium',
+    unlockMinAccuracy: 70,
+    description: '94 global nations with a 45s timer',
     timePerQuestion: 45,
     pointsPerCorrect: 200,
     hintCost: 35,
     maxHints: 2
   },
   3: {
-    label: 'Hard',
-    description: 'Challenging borders and tricky capitals with 35s timer',
+    stageNumber: 3,
+    label: 'Navigator',
+    fullLabel: 'Stage 3 · Navigator',
+    tierHint: 'Hard',
+    unlockMinAccuracy: 75,
+    description: '139 nations with tricky borders and a 35s timer',
     timePerQuestion: 35,
     pointsPerCorrect: 350,
     hintCost: 50,
     maxHints: 1
   },
   4: {
-    label: 'Master',
-    fullLabel: 'World Master',
-    description: 'World Master tier: 25s timer, highest stakes',
+    stageNumber: 4,
+    label: 'Legend',
+    fullLabel: 'Stage 4 · Atlas Legend',
+    tierHint: 'Master',
+    unlockMinAccuracy: 80,
+    description: 'All 168 sovereign nations, 25s timer, highest stakes',
     timePerQuestion: 25,
     pointsPerCorrect: 500,
     hintCost: 75,
     maxHints: 1
   }
-};
+} as const;
 
 // Comprehensive Country Metadata Directory (Capitals, Flags, Continents, Trivia)
 interface CountryMeta {

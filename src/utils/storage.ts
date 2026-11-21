@@ -47,6 +47,7 @@ export interface PlayerStats {
   totalCorrect: number;
   longestStreak: number;
   currentStreak: number;
+  highestUnlockedStage: 1 | 2 | 3 | 4;
   highScores: Record<1 | 2 | 3 | 4, number>;
   history: GameHistoryEntry[];
   achievements: Achievement[];
@@ -57,6 +58,12 @@ export interface PlayerStats {
   lastDailyDate: string | null;
   dailyResults: Record<string, DailyChallengeRecord>;
 }
+
+export const STAGE_UNLOCK_ACCURACY: Record<2 | 3 | 4, number> = {
+  2: 70, // Complete Voyager with 70%+ accuracy to unlock Explorer
+  3: 75, // Complete Explorer with 75%+ accuracy to unlock Navigator
+  4: 80  // Complete Navigator with 80%+ accuracy to unlock Atlas Legend
+};
 
 const DEFAULT_ACHIEVEMENTS: Achievement[] = [
   {
@@ -96,8 +103,8 @@ const DEFAULT_ACHIEVEMENTS: Achievement[] = [
   },
   {
     id: 'master_conqueror',
-    title: 'World Master',
-    description: 'Score over 1,500 points on World Master difficulty',
+    title: 'Atlas Legend',
+    description: 'Score over 1,500 points on the Atlas Legend stage',
     icon: '👑',
     unlocked: false
   },
@@ -142,6 +149,7 @@ function createEmptyStats(): PlayerStats {
     totalCorrect: 0,
     longestStreak: 0,
     currentStreak: 0,
+    highestUnlockedStage: 1,
     highScores: { 1: 0, 2: 0, 3: 0, 4: 0 },
     history: [],
     achievements: DEFAULT_ACHIEVEMENTS.map(a => ({ ...a, unlocked: false, unlockedAt: undefined })),
@@ -179,18 +187,33 @@ export function loadPlayerStats(): PlayerStats {
     const activeDailyStreak =
       lastDailyDate === todayKey || lastDailyDate === yesterdayKey ? rawDailyStreak : 0;
 
+    const highScores: Record<1 | 2 | 3 | 4, number> = {
+      1: parsed.highScores?.[1] || 0,
+      2: parsed.highScores?.[2] || 0,
+      3: parsed.highScores?.[3] || 0,
+      4: parsed.highScores?.[4] || 0
+    };
+
+    // Preserve backwards compatibility if returning player already has scores in higher stages
+    let derivedUnlocked: 1 | 2 | 3 | 4 = 1;
+    if (highScores[4] > 0) derivedUnlocked = 4;
+    else if (highScores[3] > 0) derivedUnlocked = 3;
+    else if (highScores[2] > 0) derivedUnlocked = 2;
+
+    const storedUnlocked = Number(parsed.highestUnlockedStage);
+    const highestUnlockedStage = Math.min(
+      4,
+      Math.max(1, Number.isFinite(storedUnlocked) ? storedUnlocked : 1, derivedUnlocked)
+    ) as 1 | 2 | 3 | 4;
+
     return {
       totalGames: parsed.totalGames || 0,
       totalQuestions: parsed.totalQuestions || 0,
       totalCorrect: parsed.totalCorrect || 0,
       longestStreak: parsed.longestStreak || 0,
       currentStreak: parsed.currentStreak || 0,
-      highScores: {
-        1: parsed.highScores?.[1] || 0,
-        2: parsed.highScores?.[2] || 0,
-        3: parsed.highScores?.[3] || 0,
-        4: parsed.highScores?.[4] || 0
-      },
+      highestUnlockedStage,
+      highScores,
       history: Array.isArray(parsed.history) ? parsed.history : [],
       achievements: mergedAchievements,
       masteredCountryIds: Array.isArray(parsed.masteredCountryIds) ? parsed.masteredCountryIds : [],
@@ -222,8 +245,8 @@ export function recordGameSession(
   maxStreakAchieved: number,
   mode: GameHistoryEntry['mode'],
   roundOutcomes: RoundMasteryOutcome[] = [],
-  options?: { isDailyChallenge?: boolean; dailyDateKey?: string; grade?: string }
-): { newAchievements: Achievement[]; stats: PlayerStats } {
+  options?: { isDailyChallenge?: boolean; isReviewDrill?: boolean; dailyDateKey?: string; grade?: string }
+): { newAchievements: Achievement[]; newlyUnlockedStage: 2 | 3 | 4 | null; stats: PlayerStats } {
   const stats = loadPlayerStats();
 
   const accuracy = total > 0 ? Math.round((correct / total) * 100) : 0;
@@ -249,6 +272,23 @@ export function recordGameSession(
   stats.history.unshift(newEntry);
   if (stats.history.length > 30) {
     stats.history = stats.history.slice(0, 30);
+  }
+
+  // Evaluate sequential stage unlock (requires completing current frontier stage at threshold accuracy)
+  let newlyUnlockedStage: 2 | 3 | 4 | null = null;
+  if (
+    !options?.isDailyChallenge &&
+    !options?.isReviewDrill &&
+    roundOutcomes.length >= 5 &&
+    difficulty === stats.highestUnlockedStage &&
+    difficulty < 4
+  ) {
+    const nextStage = (difficulty + 1) as 2 | 3 | 4;
+    const requiredAccuracy = STAGE_UNLOCK_ACCURACY[nextStage];
+    if (accuracy >= requiredAccuracy) {
+      stats.highestUnlockedStage = nextStage;
+      newlyUnlockedStage = nextStage;
+    }
   }
 
   // Update Country Mastery & Missed lists
@@ -320,7 +360,7 @@ export function recordGameSession(
   if (stats.masteredCountryIds.length >= 25) unlock('world_25');
 
   savePlayerStats(stats);
-  return { newAchievements: newlyUnlocked, stats };
+  return { newAchievements: newlyUnlocked, newlyUnlockedStage, stats };
 }
 
 export function resetPlayerStats(): PlayerStats {

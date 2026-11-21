@@ -23,7 +23,8 @@ import {
   getTodayDateKey,
   PlayerStats,
   recordGameSession,
-  RoundMasteryOutcome
+  RoundMasteryOutcome,
+  STAGE_UNLOCK_ACCURACY
 } from '../utils/storage';
 import { adManager } from '../utils/adManager';
 import confetti from 'canvas-confetti';
@@ -43,7 +44,10 @@ import {
   Share2,
   Check,
   Calendar,
-  Target
+  Target,
+  Unlock,
+  ArrowRight,
+  Lock
 } from 'lucide-react';
 
 interface QuizScreenProps {
@@ -52,8 +56,10 @@ interface QuizScreenProps {
   region?: ContinentFilter;
   isDailyChallenge?: boolean;
   initialCountry?: CountryGeoFeature | null;
+  highestUnlockedStage?: 1 | 2 | 3 | 4;
   onExit: () => void;
   onStatsUpdated: (stats: PlayerStats) => void;
+  onAdvanceToStage?: (nextStage: 1 | 2 | 3 | 4) => void;
 }
 
 type QuizStage = 'country_quiz' | 'capital_quiz' | 'summary';
@@ -78,8 +84,10 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
   region = 'All',
   isDailyChallenge = false,
   initialCountry = null,
+  highestUnlockedStage = 1,
   onExit,
-  onStatsUpdated
+  onStatsUpdated,
+  onAdvanceToStage
 }) => {
   const effectiveDifficulty: 1 | 2 | 3 | 4 = isDailyChallenge ? 2 : difficulty;
   const effectiveMode: 'dual' | 'country_only' | 'capital_only' = isDailyChallenge ? 'dual' : gameMode;
@@ -97,6 +105,7 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
   const [maxStreak, setMaxStreak] = useState(0);
   const [history, setHistory] = useState<QuestionRecord[]>([]);
   const [unlockedAchievements, setUnlockedAchievements] = useState<Achievement[]>([]);
+  const [unlockedStage, setUnlockedStage] = useState<2 | 3 | 4 | null>(null);
   const [shareCopied, setShareCopied] = useState(false);
 
   // Current Question Data
@@ -114,7 +123,7 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
   const [confirmExit, setConfirmExit] = useState(false);
 
   // Timer, Hints & Rewarded Ad state
-  const [timeLeft, setTimeLeft] = useState(diffConfig.timePerQuestion);
+  const [timeLeft, setTimeLeft] = useState<number>(diffConfig.timePerQuestion);
   const [hintsRevealed, setHintsRevealed] = useState(0);
   const [freeHintsUsed, setFreeHintsUsed] = useState(0);
   const [isWatchingAd, setIsWatchingAd] = useState(false);
@@ -184,6 +193,7 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
     setMaxStreak(0);
     setHistory([]);
     setUnlockedAchievements([]);
+    setUnlockedStage(null);
     setShareCopied(false);
     setDualStageChoice(null);
     setFreeHintsUsed(0);
@@ -440,7 +450,7 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
       ? 'country_only'
       : 'capital_only';
 
-    const { newAchievements, stats } = recordGameSession(
+    const { newAchievements, newlyUnlockedStage, stats } = recordGameSession(
       effectiveDifficulty,
       finalScore,
       correctCount,
@@ -448,12 +458,29 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
       finalMaxStreak,
       storageMode,
       masteryOutcomes,
-      isDailyChallenge && !isReviewDrill
-        ? { isDailyChallenge: true, dailyDateKey: getTodayDateKey(), grade }
-        : undefined
+      {
+        isDailyChallenge: isDailyChallenge && !isReviewDrill,
+        isReviewDrill,
+        dailyDateKey: getTodayDateKey(),
+        grade
+      }
     );
     setUnlockedAchievements(newAchievements);
+    setUnlockedStage(newlyUnlockedStage);
     onStatsUpdated(stats);
+
+    // Extra celebratory confetti burst when unlocking a brand-new stage
+    if (newlyUnlockedStage) {
+      try {
+        confetti({
+          particleCount: 110,
+          spread: 95,
+          origin: { y: 0.55 }
+        });
+      } catch {
+        // no-op
+      }
+    }
 
     // Advance post-match interstitial frequency counter
     adManager.recordCompletedMatch();
@@ -493,6 +520,7 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
     setMaxStreak(0);
     setHistory([]);
     setUnlockedAchievements([]);
+    setUnlockedStage(null);
     setShareCopied(false);
     setDualStageChoice(null);
     setFreeHintsUsed(0);
@@ -537,6 +565,19 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
     }
   };
 
+  const handleAdvanceStage = async (nextStage: 2 | 3 | 4) => {
+    if (isTransitioning || !onAdvanceToStage) return;
+    setIsTransitioning(true);
+    try {
+      clearPendingTimers();
+      soundManager.playClick();
+      await adManager.maybeShowInterstitial();
+      onAdvanceToStage(nextStage);
+    } finally {
+      setIsTransitioning(false);
+    }
+  };
+
   const handleShareResult = async (grade: string, accuracy: number) => {
     soundManager.playClick();
     const emojiRow = history
@@ -553,10 +594,10 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
 
     const headerTitle =
       isDailyChallenge && !isReviewDrill
-        ? `World Capital Challenge · Daily ${getTodayDateKey()}`
+        ? `Atlas Quest · Daily ${getTodayDateKey()}`
         : isReviewDrill
-        ? 'World Capital Challenge · Missed Nations Review'
-        : `World Capital Challenge · ${diffConfig.label}${region !== 'All' ? ` (${region})` : ''}`;
+        ? 'Atlas Quest · Missed Nations Review'
+        : `Atlas Quest · ${diffConfig.fullLabel}${region !== 'All' ? ` (${region})` : ''}`;
 
     const shareText = [
       `🌍 ${headerTitle}`,
@@ -568,7 +609,7 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
     try {
       if (typeof navigator !== 'undefined' && navigator.share) {
         await navigator.share({
-          title: 'World Capital Challenge',
+          title: 'Atlas Quest: World Capitals',
           text: shareText
         });
         return;
@@ -653,7 +694,7 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
         ? `Daily World Challenge (${getTodayDateKey()}) · Accuracy: ${accuracy}%`
         : isReviewDrill
         ? `Missed Nations Review · Accuracy: ${accuracy}%`
-        : `${diffConfig.label}${region !== 'All' ? ` · ${region}` : ''} · ${MODE_LABELS[effectiveMode]} · Accuracy: ${accuracy}%`;
+        : `${diffConfig.fullLabel}${region !== 'All' ? ` · ${region}` : ''} · ${MODE_LABELS[effectiveMode]} · Accuracy: ${accuracy}%`;
 
     return (
       <div className="flex flex-col h-full overflow-y-auto overflow-x-hidden px-4 py-5 @2xl:px-8 max-w-xl mx-auto w-full space-y-5">
@@ -700,6 +741,62 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Newly Unlocked Stage Celebration Banner */}
+        {unlockedStage && (
+          <div className="p-4 rounded-2xl bg-gradient-to-r from-emerald-500/15 via-amber-500/15 to-sky-500/15 border border-emerald-400/45 space-y-3 shadow-lg shadow-emerald-950/30">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center text-emerald-300 shrink-0">
+                <Unlock className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+                  New Stage Unlocked!
+                </div>
+                <div className="text-base font-extrabold text-white mt-0.5">
+                  {DIFFICULTY_CONFIG[unlockedStage].fullLabel}
+                </div>
+                <p className="text-xs text-slate-300 mt-0.5 leading-snug">
+                  {DIFFICULTY_CONFIG[unlockedStage].description} · {DIFFICULTY_CONFIG[unlockedStage].timePerQuestion}s timer · +{DIFFICULTY_CONFIG[unlockedStage].pointsPerCorrect} pts
+                </p>
+              </div>
+            </div>
+
+            {onAdvanceToStage && (
+              <button
+                type="button"
+                disabled={isTransitioning}
+                onClick={() => void handleAdvanceStage(unlockedStage)}
+                className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-lg shadow-emerald-950/50 disabled:opacity-50"
+              >
+                <span>Play {DIFFICULTY_CONFIG[unlockedStage].label} Stage Now</span>
+                <ArrowRight className="w-4 h-4 shrink-0" />
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Next Stage Unlock Progress Nudge (when player didn't reach threshold yet on frontier stage) */}
+        {!unlockedStage &&
+          !isDailyChallenge &&
+          !isReviewDrill &&
+          effectiveDifficulty < 4 &&
+          highestUnlockedStage === effectiveDifficulty && (
+            <div className="px-3.5 py-2.5 rounded-2xl bg-slate-900/75 border border-slate-800/90 flex items-center gap-2.5 text-xs text-slate-300">
+              <Lock className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>
+                Reach{' '}
+                <strong className="font-mono text-amber-300">
+                  {STAGE_UNLOCK_ACCURACY[(effectiveDifficulty + 1) as 2 | 3 | 4]}%+
+                </strong>{' '}
+                accuracy in a full <strong className="text-white">{diffConfig.label}</strong> match to unlock{' '}
+                <strong className="text-white">
+                  {DIFFICULTY_CONFIG[(effectiveDifficulty + 1) as 2 | 3 | 4].fullLabel}
+                </strong>
+                .
+              </span>
+            </div>
+          )}
 
         {/* Newly Unlocked Achievements Celebration */}
         {unlockedAchievements.length > 0 && (
@@ -887,14 +984,17 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
               <span>
                 Round {roundIndex + 1} / {totalRounds}
               </span>
-              {isDailyChallenge && !isReviewDrill && (
+              {isDailyChallenge && !isReviewDrill ? (
                 <span className="text-[10px] font-semibold uppercase tracking-wide text-amber-400">
                   · Daily
                 </span>
-              )}
-              {isReviewDrill && (
+              ) : isReviewDrill ? (
                 <span className="text-[10px] font-semibold uppercase tracking-wide text-sky-400">
                   · Review
+                </span>
+              ) : (
+                <span className="text-[10px] font-semibold uppercase tracking-wide text-amber-400/90 truncate">
+                  · {diffConfig.label}
                 </span>
               )}
             </div>

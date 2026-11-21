@@ -26,7 +26,8 @@ import {
   Calendar,
   CheckCircle2,
   MapPin,
-  ChevronDown
+  ChevronDown,
+  Lock
 } from 'lucide-react';
 
 interface HomeScreenProps {
@@ -85,6 +86,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       ? totalNations
       : COUNTRIES_DATA.filter(c => c.continent === region).length;
   const roundCount = Math.min(10, regionCount);
+
+  // Inline unlock hint when user taps a locked stage
+  const [lockedHintStage, setLockedHintStage] = useState<2 | 3 | 4 | null>(null);
+  const activeLockedHint =
+    lockedHintStage && lockedHintStage > stats.highestUnlockedStage ? lockedHintStage : null;
 
   // Gently cycle featured spotlight nations on tablet/desktop atlas preview
   const [spotlightIndex, setSpotlightIndex] = useState(0);
@@ -274,15 +280,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               </div>
             </div>
 
-            {/* Difficulty Tier Segmented Control */}
+            {/* Sequential Challenge Stage Selector */}
             <div className="space-y-1">
               <div className="flex items-center justify-between text-xs px-0.5 gap-2">
-                <span className="font-semibold text-slate-200 flex items-center gap-1.5 shrink-0">
+                <span className="font-semibold text-slate-200 flex items-center gap-1.5 min-w-0">
                   <Target className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  <span>Difficulty</span>
+                  <span className="truncate">{currentDiffConfig.fullLabel}</span>
                 </span>
-                <span className="text-[11px] text-slate-400 font-mono tabular-nums truncate">
-                  {difficulty === 4 ? 'World Master · ' : ''}
+                <span className="text-[11px] text-slate-400 font-mono tabular-nums shrink-0">
                   {currentDiffConfig.timePerQuestion}s · +{currentDiffConfig.pointsPerCorrect} pts
                 </span>
               </div>
@@ -290,10 +295,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               <div
                 className="grid grid-cols-4 gap-1 p-1 bg-slate-900/90 rounded-2xl border border-slate-800/90"
                 role="radiogroup"
-                aria-label="Difficulty tier"
+                aria-label="Challenge stage"
               >
                 {([1, 2, 3, 4] as const).map(diff => {
-                  const isSelected = difficulty === diff;
+                  const isLocked = diff > stats.highestUnlockedStage;
+                  const isSelected = difficulty === diff && !isLocked;
                   const config = DIFFICULTY_CONFIG[diff];
                   return (
                     <button
@@ -301,21 +307,49 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                       type="button"
                       role="radio"
                       aria-checked={isSelected}
+                      aria-disabled={isLocked}
+                      title={
+                        isLocked
+                          ? `Locked · Reach ${config.unlockMinAccuracy}%+ accuracy in ${DIFFICULTY_CONFIG[(diff - 1) as 1 | 2 | 3].label} to unlock`
+                          : `${config.fullLabel} (${config.tierHint})`
+                      }
                       onClick={() => {
                         soundManager.playClick();
-                        setDifficulty(diff);
+                        if (isLocked) {
+                          setLockedHintStage(diff as 2 | 3 | 4);
+                        } else {
+                          setLockedHintStage(null);
+                          setDifficulty(diff);
+                        }
                       }}
-                      className={`min-h-[36px] min-w-0 py-1.5 px-1 text-center rounded-xl text-[11px] @2xl:text-xs transition-all duration-150 cursor-pointer truncate focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+                      className={`min-h-[36px] min-w-0 py-1.5 px-1 text-center rounded-xl text-[11px] @2xl:text-xs transition-all duration-150 cursor-pointer flex items-center justify-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
                         isSelected
                           ? 'bg-amber-500 text-slate-950 font-bold shadow-md shadow-amber-950/60'
-                          : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/60 font-medium'
+                          : isLocked
+                          ? 'text-slate-500 bg-slate-950/40 hover:bg-slate-800/40 font-medium'
+                          : 'text-slate-300 hover:text-slate-100 hover:bg-slate-800/60 font-medium'
                       }`}
                     >
-                      {config.label}
+                      {isLocked && <Lock className="w-2.5 h-2.5 shrink-0 opacity-80" />}
+                      <span className="truncate">{config.label}</span>
                     </button>
                   );
                 })}
               </div>
+
+              {activeLockedHint && (
+                <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-200 leading-snug">
+                  <Lock className="w-3 h-3 text-amber-400 shrink-0" />
+                  <span>
+                    Unlock <strong className="text-white">{DIFFICULTY_CONFIG[activeLockedHint].fullLabel}</strong>:
+                    Score{' '}
+                    <span className="font-mono font-bold text-amber-300">
+                      {DIFFICULTY_CONFIG[activeLockedHint].unlockMinAccuracy}%+
+                    </span>{' '}
+                    in a <strong className="text-white">{DIFFICULTY_CONFIG[(activeLockedHint - 1) as 1 | 2 | 3].label}</strong> match.
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* Quiz Mode Segmented Control */}
@@ -411,7 +445,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             >
               <Play className="w-4 h-4 fill-slate-950 text-slate-950 shrink-0" />
               <span className="truncate">
-                {region === 'All' ? 'Start Challenge' : `Start ${region} Quiz`}
+                {region === 'All'
+                  ? `Start ${currentDiffConfig.label} Stage`
+                  : `Start ${region} · ${currentDiffConfig.label}`}
               </span>
             </button>
 

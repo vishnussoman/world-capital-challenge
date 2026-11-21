@@ -8,8 +8,8 @@
  */
 
 const config = {
-  appId: 'com.worldcapitalchallenge.app',
-  appName: 'World Capital Challenge',
+  appId: 'com.atlasquest.worldcapitals',
+  appName: 'Atlas Quest',
   webDir: 'dist',
   server: {
     androidScheme: 'https'

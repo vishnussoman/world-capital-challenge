@@ -49,7 +49,7 @@ export class ErrorBoundary extends React.Component<
             <div className="space-y-1">
               <h1 className="text-base font-bold text-white">Something went wrong</h1>
               <p className="text-xs text-slate-400 leading-relaxed">
-                World Capital Challenge hit an unexpected display error. Your saved progress and streaks are safe.
+                Atlas Quest hit an unexpected display error. Your saved progress and streaks are safe.
               </p>
             </div>
             <button
