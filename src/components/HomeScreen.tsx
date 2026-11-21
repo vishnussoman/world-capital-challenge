@@ -112,8 +112,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       </div>
 
       {/* Scrollable safety wrapper: fits cleanly without scrolling on normal phones/tablets/desktops, scrolls vertically only on tiny screens */}
-      <div className="flex-1 h-full overflow-y-auto overflow-x-hidden px-3.5 py-3 @2xl:px-6 @2xl:py-4 @4xl:px-8 relative z-10 flex flex-col">
-        <div className="w-full max-w-lg @2xl:max-w-2xl @4xl:max-w-5xl @6xl:max-w-6xl mx-auto my-auto grid grid-cols-1 @4xl:grid-cols-12 gap-4 @4xl:gap-7 items-center">
+      <div className="flex-1 h-full overflow-y-auto overflow-x-hidden px-3.5 py-2.5 @2xl:px-6 @2xl:py-4 @4xl:px-8 relative z-10 flex flex-col">
+        <div className="w-full max-w-lg @2xl:max-w-2xl @4xl:max-w-5xl @6xl:max-w-6xl mx-auto min-h-full @4xl:min-h-0 @4xl:my-auto grid grid-cols-1 @4xl:grid-cols-12 gap-3 @4xl:gap-7 @4xl:items-center">
           {/* Left Column (Wide Canvas @4xl+): Live Interactive World Atlas Showcase */}
           <div className="hidden @4xl:flex @4xl:col-span-6 @5xl:col-span-7 flex-col gap-4 h-full justify-center min-w-0">
             <div className="space-y-2">
@@ -170,8 +170,16 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
           {/* Right Column (Full width on Mobile/Tablet Portrait, 6/5 cols on Wide/Landscape @4xl+) */}
           <div className="col-span-1 @4xl:col-span-6 @5xl:col-span-5 flex flex-col gap-2.5 @2xl:gap-3 w-full min-w-0">
-            {/* Tablet Portrait Compact Live Atlas Banner (shown only on @2xl..@4xl) */}
-            <div className="hidden @2xl:block @4xl:hidden relative w-full h-32 rounded-2xl overflow-hidden border border-slate-800/90 shadow-xl bg-slate-950">
+            {/* Mobile & Portrait Tablet Live World Atlas Hero (flexes smoothly on tall phones to showcase the map with zero dead space) */}
+            <button
+              type="button"
+              onClick={() => {
+                soundManager.playClick();
+                onOpenPractice();
+              }}
+              aria-label="Open Interactive World Explorer"
+              className="block @4xl:hidden relative w-full flex-1 min-h-[124px] max-h-[210px] @2xl:min-h-[144px] @2xl:max-h-[230px] rounded-2xl overflow-hidden border border-slate-800/90 hover:border-amber-500/40 shadow-xl bg-slate-950 text-left cursor-pointer group transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+            >
               <InteractiveMap
                 highlightedCountryId={spotlightCountry?.id || null}
                 autoZoomOnHighlight={false}
@@ -179,8 +187,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 interactive={false}
                 compactMode={true}
               />
+
+              {/* Subtle top-left live atlas badge */}
+              <div className="absolute top-2.5 left-3 pointer-events-none flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-amber-300/90">
+                <Globe2 className="w-3 h-3 text-amber-400 shrink-0" />
+                <span>{totalNations} Verified Nations</span>
+              </div>
+
               {spotlightCountry && (
-                <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950/95 via-slate-950/65 to-transparent px-4 pt-5 pb-2 flex items-end justify-between gap-3 pointer-events-none">
+                <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950/95 via-slate-950/70 to-transparent px-3.5 pt-6 pb-2.5 flex items-end justify-between gap-2 pointer-events-none">
                   <div className="flex items-center gap-2 min-w-0">
                     <span className="text-xl shrink-0">{spotlightCountry.flag}</span>
                     <div className="min-w-0">
@@ -192,12 +207,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                       </div>
                     </div>
                   </div>
-                  <div className="text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
-                    {totalNations} Verified Nations
-                  </div>
+                  <span className="text-[10px] font-semibold text-sky-300 group-hover:text-sky-200 flex items-center gap-1 shrink-0">
+                    <Compass className="w-3 h-3 shrink-0" />
+                    <span>Explore</span>
+                  </span>
                 </div>
               )}
-            </div>
+            </button>
 
             {/* Daily World Challenge Habit Card */}
             <button
@@ -209,7 +225,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               className={`w-full text-left px-3 py-2.5 rounded-2xl border flex items-center justify-between gap-2.5 transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
                 todayDaily
                   ? 'bg-emerald-500/10 border-emerald-500/30 hover:bg-emerald-500/15'
-                  : 'bg-gradient-to-r from-amber-500/15 via-slate-900/90 to-sky-500/15 border-amber-500/35 hover:border-amber-400/60'
+                  : 'bg-gradient-to-r from-amber-500/12 via-slate-900/90 to-sky-500/12 border-amber-500/30 hover:border-amber-400/55'
               }`}
             >
               <div className="flex items-center gap-2.5 min-w-0">
@@ -217,7 +233,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border ${
                     todayDaily
                       ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-400'
-                      : 'bg-amber-500/20 border-amber-500/40 text-amber-400'
+                      : 'bg-amber-500/15 border-amber-500/35 text-amber-400'
                   }`}
                 >
                   {todayDaily ? (
@@ -245,10 +261,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               </div>
 
               <span
-                className={`shrink-0 text-[11px] font-bold px-2.5 py-1.5 rounded-lg ${
+                className={`shrink-0 text-[11px] font-bold px-2.5 py-1.5 rounded-lg border ${
                   todayDaily
-                    ? 'bg-emerald-500/20 text-emerald-300'
-                    : 'bg-amber-500 text-slate-950'
+                    ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                    : 'bg-amber-500/15 border-amber-400/40 text-amber-300'
                 }`}
               >
                 {todayDaily ? 'Replay' : 'Play'}
@@ -434,48 +450,50 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               </div>
             </div>
 
-            {/* Primary Focal CTA: Start Challenge */}
-            <button
-              type="button"
-              onClick={() => {
-                soundManager.playClick();
-                onStartGame();
-              }}
-              className="w-full min-h-[48px] py-3 px-5 rounded-2xl bg-gradient-to-r from-amber-500 via-amber-400 to-amber-500 hover:brightness-110 active:scale-[0.98] text-slate-950 font-extrabold text-sm @2xl:text-base flex items-center justify-center gap-2 shadow-xl shadow-amber-950/60 border border-amber-300/40 transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
-            >
-              <Play className="w-4 h-4 fill-slate-950 text-slate-950 shrink-0" />
-              <span className="truncate">
-                {region === 'All'
-                  ? `Start ${currentDiffConfig.label} Stage`
-                  : `Start ${region} · ${currentDiffConfig.label}`}
-              </span>
-            </button>
-
-            {/* Secondary Actions: Explore Map & Records */}
-            <div className="grid grid-cols-2 gap-2">
+            {/* Primary Focal CTA: Single unmistakable hero action */}
+            <div className="pt-0.5 space-y-2 shrink-0">
               <button
                 type="button"
                 onClick={() => {
                   soundManager.playClick();
-                  onOpenPractice();
+                  onStartGame();
                 }}
-                className="min-h-[40px] min-w-0 py-2 px-3 rounded-xl bg-slate-900/85 hover:bg-slate-800/90 border border-slate-800 hover:border-slate-700 text-xs font-semibold text-slate-200 flex items-center justify-center gap-1.5 transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                className="w-full min-h-[50px] py-3 px-5 rounded-2xl bg-gradient-to-r from-amber-500 via-amber-400 to-amber-500 hover:brightness-110 active:scale-[0.98] text-slate-950 font-extrabold text-sm @2xl:text-base flex items-center justify-center gap-2 shadow-xl shadow-amber-950/60 border border-amber-300/40 transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
               >
-                <Compass className="w-4 h-4 text-sky-400 shrink-0" />
-                <span className="truncate">Explore Map</span>
+                <Play className="w-4 h-4 fill-slate-950 text-slate-950 shrink-0" />
+                <span className="truncate">
+                  {region === 'All'
+                    ? `Start ${currentDiffConfig.label} Stage`
+                    : `Start ${region} · ${currentDiffConfig.label}`}
+                </span>
               </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  soundManager.playClick();
-                  onOpenStats();
-                }}
-                className="min-h-[40px] min-w-0 py-2 px-3 rounded-xl bg-slate-900/85 hover:bg-slate-800/90 border border-slate-800 hover:border-slate-700 text-xs font-semibold text-slate-200 flex items-center justify-center gap-1.5 transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
-              >
-                <Trophy className="w-4 h-4 text-amber-400 shrink-0" />
-                <span className="truncate">Records &amp; Stats</span>
-              </button>
+              {/* Secondary Actions: Shown only on wide desktop canvas (@4xl+) so mobile/tablet never duplicate bottom or top nav */}
+              <div className="hidden @4xl:grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundManager.playClick();
+                    onOpenPractice();
+                  }}
+                  className="min-h-[40px] min-w-0 py-2 px-3 rounded-xl bg-slate-900/85 hover:bg-slate-800/90 border border-slate-800 hover:border-slate-700 text-xs font-semibold text-slate-200 flex items-center justify-center gap-1.5 transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                >
+                  <Compass className="w-4 h-4 text-sky-400 shrink-0" />
+                  <span className="truncate">Explore Map</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundManager.playClick();
+                    onOpenStats();
+                  }}
+                  className="min-h-[40px] min-w-0 py-2 px-3 rounded-xl bg-slate-900/85 hover:bg-slate-800/90 border border-slate-800 hover:border-slate-700 text-xs font-semibold text-slate-200 flex items-center justify-center gap-1.5 transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+                >
+                  <Trophy className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span className="truncate">Records &amp; Stats</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>
