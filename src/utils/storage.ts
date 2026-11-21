@@ -1,9 +1,10 @@
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
- * 
- * Local Storage & Offline Statistics Manager
- * Emulates Android Room Database / Jetpack DataStore locally for offline stats.
+ *
+ * Local Storage & Offline Progression Manager
+ * Persists career stats, World Mastery (mastered & missed countries),
+ * Daily World Challenge streaks, match history, and achievements offline.
  */
 
 export interface GameHistoryEntry {
@@ -14,7 +15,7 @@ export interface GameHistoryEntry {
   correctAnswers: number;
   totalQuestions: number;
   accuracy: number;
-  mode: 'country_then_capital' | 'country_only' | 'capital_only';
+  mode: 'country_then_capital' | 'country_only' | 'capital_only' | 'daily_challenge';
 }
 
 export interface Achievement {
@@ -26,6 +27,20 @@ export interface Achievement {
   unlockedAt?: number;
 }
 
+export interface DailyChallengeRecord {
+  dateKey: string;
+  score: number;
+  correct: number;
+  total: number;
+  accuracy: number;
+  grade: string;
+}
+
+export interface RoundMasteryOutcome {
+  countryId: string;
+  passed: boolean;
+}
+
 export interface PlayerStats {
   totalGames: number;
   totalQuestions: number;
@@ -35,14 +50,27 @@ export interface PlayerStats {
   highScores: Record<1 | 2 | 3 | 4, number>;
   history: GameHistoryEntry[];
   achievements: Achievement[];
+  masteredCountryIds: string[];
+  missedCountryIds: string[];
+  dailyStreak: number;
+  bestDailyStreak: number;
+  lastDailyDate: string | null;
+  dailyResults: Record<string, DailyChallengeRecord>;
 }
 
 const DEFAULT_ACHIEVEMENTS: Achievement[] = [
   {
     id: 'first_quiz',
     title: 'First Voyage',
-    description: 'Complete your first geography quiz game',
+    description: 'Complete your first geography quiz match',
     icon: '🧭',
+    unlocked: false
+  },
+  {
+    id: 'daily_challenger',
+    title: 'Daily Explorer',
+    description: 'Complete your first Daily World Challenge',
+    icon: '📅',
     unlocked: false
   },
   {
@@ -76,49 +104,80 @@ const DEFAULT_ACHIEVEMENTS: Achievement[] = [
   {
     id: 'perfect_round',
     title: 'Perfectionist',
-    description: 'Answer 100% of questions correctly in a full 10-round game',
+    description: 'Answer 100% of questions correctly in a full match',
     icon: '🎯',
+    unlocked: false
+  },
+  {
+    id: 'world_25',
+    title: 'Atlas Collector',
+    description: 'Master 25 different countries across the globe',
+    icon: '🌍',
     unlocked: false
   }
 ];
 
 const STORAGE_KEY = 'wcc_player_statistics_v1';
 
+/**
+ * Returns local calendar date key in YYYY-MM-DD format.
+ */
+export function getTodayDateKey(date: Date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function getYesterdayDateKey(): string {
+  const d = new Date();
+  d.setDate(d.getDate() - 1);
+  return getTodayDateKey(d);
+}
+
+function createEmptyStats(): PlayerStats {
+  return {
+    totalGames: 0,
+    totalQuestions: 0,
+    totalCorrect: 0,
+    longestStreak: 0,
+    currentStreak: 0,
+    highScores: { 1: 0, 2: 0, 3: 0, 4: 0 },
+    history: [],
+    achievements: DEFAULT_ACHIEVEMENTS.map(a => ({ ...a, unlocked: false, unlockedAt: undefined })),
+    masteredCountryIds: [],
+    missedCountryIds: [],
+    dailyStreak: 0,
+    bestDailyStreak: 0,
+    lastDailyDate: null,
+    dailyResults: {}
+  };
+}
+
 export function loadPlayerStats(): PlayerStats {
   if (typeof window === 'undefined') {
-    return {
-      totalGames: 0,
-      totalQuestions: 0,
-      totalCorrect: 0,
-      longestStreak: 0,
-      currentStreak: 0,
-      highScores: { 1: 0, 2: 0, 3: 0, 4: 0 },
-      history: [],
-      achievements: DEFAULT_ACHIEVEMENTS
-    };
+    return createEmptyStats();
   }
 
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) {
-      return {
-        totalGames: 0,
-        totalQuestions: 0,
-        totalCorrect: 0,
-        longestStreak: 0,
-        currentStreak: 0,
-        highScores: { 1: 0, 2: 0, 3: 0, 4: 0 },
-        history: [],
-        achievements: DEFAULT_ACHIEVEMENTS
-      };
+      return createEmptyStats();
     }
 
     const parsed = JSON.parse(raw);
-    // Ensure all default achievements exist in stored profile
     const mergedAchievements = DEFAULT_ACHIEVEMENTS.map(def => {
       const existing = parsed.achievements?.find((a: Achievement) => a.id === def.id);
-      return existing || def;
+      return existing ? { ...def, unlocked: Boolean(existing.unlocked), unlockedAt: existing.unlockedAt } : { ...def };
     });
+
+    // Reset active dailyStreak to 0 if player missed yesterday and hasn't played today
+    const todayKey = getTodayDateKey();
+    const yesterdayKey = getYesterdayDateKey();
+    const lastDailyDate: string | null = parsed.lastDailyDate || null;
+    const rawDailyStreak: number = parsed.dailyStreak || 0;
+    const activeDailyStreak =
+      lastDailyDate === todayKey || lastDailyDate === yesterdayKey ? rawDailyStreak : 0;
 
     return {
       totalGames: parsed.totalGames || 0,
@@ -132,20 +191,17 @@ export function loadPlayerStats(): PlayerStats {
         3: parsed.highScores?.[3] || 0,
         4: parsed.highScores?.[4] || 0
       },
-      history: parsed.history || [],
-      achievements: mergedAchievements
+      history: Array.isArray(parsed.history) ? parsed.history : [],
+      achievements: mergedAchievements,
+      masteredCountryIds: Array.isArray(parsed.masteredCountryIds) ? parsed.masteredCountryIds : [],
+      missedCountryIds: Array.isArray(parsed.missedCountryIds) ? parsed.missedCountryIds : [],
+      dailyStreak: activeDailyStreak,
+      bestDailyStreak: parsed.bestDailyStreak || activeDailyStreak,
+      lastDailyDate,
+      dailyResults: parsed.dailyResults && typeof parsed.dailyResults === 'object' ? parsed.dailyResults : {}
     };
   } catch {
-    return {
-      totalGames: 0,
-      totalQuestions: 0,
-      totalCorrect: 0,
-      longestStreak: 0,
-      currentStreak: 0,
-      highScores: { 1: 0, 2: 0, 3: 0, 4: 0 },
-      history: [],
-      achievements: DEFAULT_ACHIEVEMENTS
-    };
+    return createEmptyStats();
   }
 }
 
@@ -164,12 +220,14 @@ export function recordGameSession(
   correct: number,
   total: number,
   maxStreakAchieved: number,
-  mode: GameHistoryEntry['mode']
+  mode: GameHistoryEntry['mode'],
+  roundOutcomes: RoundMasteryOutcome[] = [],
+  options?: { isDailyChallenge?: boolean; dailyDateKey?: string; grade?: string }
 ): { newAchievements: Achievement[]; stats: PlayerStats } {
   const stats = loadPlayerStats();
-  
+
   const accuracy = total > 0 ? Math.round((correct / total) * 100) : 0;
-  
+
   const newEntry: GameHistoryEntry = {
     id: `game_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
     timestamp: Date.now(),
@@ -185,10 +243,59 @@ export function recordGameSession(
   stats.totalQuestions += total;
   stats.totalCorrect += correct;
   stats.longestStreak = Math.max(stats.longestStreak, maxStreakAchieved);
-  stats.highScores[difficulty] = Math.max(stats.highScores[difficulty] || 0, score);
+  if (!options?.isDailyChallenge) {
+    stats.highScores[difficulty] = Math.max(stats.highScores[difficulty] || 0, score);
+  }
   stats.history.unshift(newEntry);
   if (stats.history.length > 30) {
     stats.history = stats.history.slice(0, 30);
+  }
+
+  // Update Country Mastery & Missed lists
+  const masteredSet = new Set(stats.masteredCountryIds);
+  const missedSet = new Set(stats.missedCountryIds);
+  for (const outcome of roundOutcomes) {
+    if (outcome.passed) {
+      masteredSet.add(outcome.countryId);
+      missedSet.delete(outcome.countryId);
+    } else if (!masteredSet.has(outcome.countryId)) {
+      missedSet.add(outcome.countryId);
+    }
+  }
+  stats.masteredCountryIds = Array.from(masteredSet);
+  stats.missedCountryIds = Array.from(missedSet);
+
+  // Update Daily Challenge record & streak
+  if (options?.isDailyChallenge) {
+    const dateKey = options.dailyDateKey || getTodayDateKey();
+    const yesterdayKey = getYesterdayDateKey();
+    const alreadyPlayedToday = Boolean(stats.dailyResults[dateKey]);
+
+    if (!alreadyPlayedToday) {
+      if (stats.lastDailyDate === yesterdayKey) {
+        stats.dailyStreak = (stats.dailyStreak || 0) + 1;
+      } else {
+        stats.dailyStreak = 1;
+      }
+      stats.bestDailyStreak = Math.max(stats.bestDailyStreak || 0, stats.dailyStreak);
+      stats.lastDailyDate = dateKey;
+      stats.dailyResults[dateKey] = {
+        dateKey,
+        score,
+        correct,
+        total,
+        accuracy,
+        grade: options.grade || 'B'
+      };
+
+      // Trim daily results to last 60 days to keep localStorage lightweight
+      const keys = Object.keys(stats.dailyResults).sort();
+      if (keys.length > 60) {
+        for (const k of keys.slice(0, keys.length - 60)) {
+          delete stats.dailyResults[k];
+        }
+      }
+    }
   }
 
   // Check achievements
@@ -204,27 +311,20 @@ export function recordGameSession(
   };
 
   unlock('first_quiz');
+  if (options?.isDailyChallenge) unlock('daily_challenger');
   if (maxStreakAchieved >= 5) unlock('streak_5');
   if (maxStreakAchieved >= 10) unlock('streak_10');
   if (score >= 1000) unlock('score_1000');
-  if (difficulty === 4 && score >= 1500) unlock('master_conqueror');
-  if (total >= 10 && correct === total) unlock('perfect_round');
+  if (!options?.isDailyChallenge && difficulty === 4 && score >= 1500) unlock('master_conqueror');
+  if (total >= 5 && correct === total) unlock('perfect_round');
+  if (stats.masteredCountryIds.length >= 25) unlock('world_25');
 
   savePlayerStats(stats);
   return { newAchievements: newlyUnlocked, stats };
 }
 
 export function resetPlayerStats(): PlayerStats {
-  const fresh: PlayerStats = {
-    totalGames: 0,
-    totalQuestions: 0,
-    totalCorrect: 0,
-    longestStreak: 0,
-    currentStreak: 0,
-    highScores: { 1: 0, 2: 0, 3: 0, 4: 0 },
-    history: [],
-    achievements: DEFAULT_ACHIEVEMENTS.map(a => ({ ...a, unlocked: false, unlockedAt: undefined }))
-  };
+  const fresh = createEmptyStats();
   savePlayerStats(fresh);
   return fresh;
 }

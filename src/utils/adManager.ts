@@ -49,6 +49,7 @@ export interface WebAdPreviewRequest {
 type PreviewListener = (request: WebAdPreviewRequest | null) => void;
 
 const SESSION_MATCH_COUNT_KEY = 'wcc_ad_completed_matches';
+const SESSION_LAST_INTERSTITIAL_KEY = 'wcc_ad_last_interstitial_match';
 
 class AdManager {
   private initialized = false;
@@ -56,6 +57,7 @@ class AdManager {
   private interstitialLoaded = false;
   private rewardedLoaded = false;
   private completedMatches = 0;
+  private lastInterstitialMatch = 0;
   private previewListeners = new Set<PreviewListener>();
   private activePreview: WebAdPreviewRequest | null = null;
 
@@ -67,6 +69,13 @@ class AdManager {
           const parsed = Number.parseInt(stored, 10);
           if (!Number.isNaN(parsed) && parsed >= 0) {
             this.completedMatches = parsed;
+          }
+        }
+        const storedLast = sessionStorage.getItem(SESSION_LAST_INTERSTITIAL_KEY);
+        if (storedLast) {
+          const parsedLast = Number.parseInt(storedLast, 10);
+          if (!Number.isNaN(parsedLast) && parsedLast >= 0) {
+            this.lastInterstitialMatch = parsedLast;
           }
         }
       } catch {
@@ -253,19 +262,36 @@ class AdManager {
 
   public shouldShowInterstitialNow(): boolean {
     const interval = this.getInterstitialInterval();
-    return this.completedMatches > 0 && this.completedMatches % interval === 0;
+    return (
+      this.completedMatches > 0 &&
+      this.completedMatches % interval === 0 &&
+      this.lastInterstitialMatch < this.completedMatches
+    );
+  }
+
+  private markInterstitialConsumed(): void {
+    this.lastInterstitialMatch = this.completedMatches;
+    try {
+      sessionStorage.setItem(SESSION_LAST_INTERSTITIAL_KEY, String(this.lastInterstitialMatch));
+    } catch {
+      // no-op
+    }
   }
 
   /**
    * Frequency-capped post-match Interstitial ad.
-   * Only triggers every N completed matches (default: 2) at natural screen transitions.
+   * Only triggers once per N completed matches (default: 2) at natural screen transitions.
    */
   public async maybeShowInterstitial(): Promise<boolean> {
     if (!this.shouldShowInterstitialNow()) {
       return false;
     }
+    this.markInterstitialConsumed();
 
     if (!this.isNative()) {
+      if (this.activePreview) {
+        return false;
+      }
       return new Promise<boolean>(resolve => {
         this.emitPreview({
           type: 'interstitial',
@@ -300,6 +326,9 @@ class AdManager {
    */
   public async showRewardedHint(): Promise<boolean> {
     if (!this.isNative()) {
+      if (this.activePreview) {
+        return false;
+      }
       return new Promise<boolean>(resolve => {
         this.emitPreview({
           type: 'rewarded',

@@ -11,8 +11,10 @@
 import { feature } from 'topojson-client';
 import * as d3 from 'd3-geo';
 import worldAtlasData from 'world-atlas/countries-110m.json';
+import { EXTENDED_COUNTRY_METADATA, ExtendedCountryMeta } from './extendedCountries';
 
 export type ProjectionType = 'naturalEarth' | 'mercator' | 'equirectangular';
+export type ContinentFilter = 'All' | 'Africa' | 'Asia' | 'Europe' | 'North America' | 'South America' | 'Oceania';
 
 export interface CountryGeoFeature {
   id: string; // ISO numeric or alpha-3 code
@@ -622,22 +624,27 @@ const COUNTRY_METADATA_MAP: Record<string, CountryMeta> = {
   }
 };
 
-// Fallback metadata generator for any country in the 177 list not explicitly customized
-function getMetadataForCountry(name: string): CountryMeta {
-  if (COUNTRY_METADATA_MAP[name]) {
-    return COUNTRY_METADATA_MAP[name];
+// Merge primary curated entries with complete verified 124-country extended metadata
+const COMPLETE_COUNTRY_METADATA: Record<string, ExtendedCountryMeta> = {
+  ...EXTENDED_COUNTRY_METADATA,
+  ...COUNTRY_METADATA_MAP
+};
+
+function getMetadataForCountry(name: string): ExtendedCountryMeta {
+  if (COMPLETE_COUNTRY_METADATA[name]) {
+    return COMPLETE_COUNTRY_METADATA[name];
   }
 
-  // Sensible default metadata
   return {
-    capital: `${name} City`,
-    continent: 'Asia',
-    difficulty: 3,
+    capital: 'Unknown',
+    continent: 'Europe',
+    difficulty: 4,
     flag: '🌍',
-    population: '10M',
-    currency: 'Local Currency',
-    funFact: `${name} is an officially recognized sovereign nation with unique geographical boundaries.`,
-    hintNeighbors: `Located in the regional territory of ${name}.`
+    population: '—',
+    currency: '—',
+    funFact: `${name} is a mapped territory on the global atlas.`,
+    hintNeighbors: `Explore ${name} on the interactive map.`,
+    quizEligible: false
   };
 }
 
@@ -652,7 +659,7 @@ export const GLOBAL_LAND_GEOJSON = feature(
   (worldAtlasData as any).objects.land
 ) as any;
 
-// Process all 177 authentic countries into CountryGeoFeature
+// Process all 176 authentic countries & territories into CountryGeoFeature
 export const WORLD_COUNTRIES_DATA: CountryGeoFeature[] = rawCountryFeatures.features
   .filter((f: any) => f.properties && f.properties.name && f.properties.name !== 'Antarctica')
   .map((f: any) => {
@@ -687,10 +694,61 @@ export const WORLD_COUNTRIES_DATA: CountryGeoFeature[] = rawCountryFeatures.feat
     };
   });
 
-// Filter curated primary playable countries (with full rich trivia)
-export const COUNTRIES_DATA: CountryGeoFeature[] = WORLD_COUNTRIES_DATA.filter(
-  c => COUNTRY_METADATA_MAP[c.name] !== undefined
-);
+// All verified quiz-eligible sovereign nations (excludes uninhabited/non-sovereign territories)
+export const COUNTRIES_DATA: CountryGeoFeature[] = WORLD_COUNTRIES_DATA.filter(c => {
+  const meta = COMPLETE_COUNTRY_METADATA[c.name];
+  return meta !== undefined && meta.quizEligible !== false;
+});
+
+/**
+ * Deterministic 5-nation Daily World Challenge generator.
+ * Uses the local calendar date (YYYY-MM-DD) to produce the exact same
+ * 5-nation global run (spanning distinct continents) with zero backend cost.
+ */
+export function getDailyChallengeCountries(dateKey: string): CountryGeoFeature[] {
+  // FNV-1a 32-bit hash of the date string
+  let seed = 2166136261;
+  for (let i = 0; i < dateKey.length; i++) {
+    seed ^= dateKey.charCodeAt(i);
+    seed = Math.imul(seed, 16777619);
+  }
+  const nextRand = () => {
+    seed += 0x6d2b79f5;
+    let t = seed;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
+  // Sort deterministically by ID first so bundle order never changes the seed
+  const sorted = [...COUNTRIES_DATA].sort((a, b) => a.id.localeCompare(b.id));
+  const pool = [...sorted];
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(nextRand() * (i + 1));
+    [pool[i], pool[j]] = [pool[j], pool[i]];
+  }
+
+  // Pick 5 nations prioritizing distinct continents and a balanced difficulty curve
+  const chosen: CountryGeoFeature[] = [];
+  const usedContinents = new Set<string>();
+
+  for (const country of pool) {
+    if (chosen.length >= 5) break;
+    if (!usedContinents.has(country.continent)) {
+      chosen.push(country);
+      usedContinents.add(country.continent);
+    }
+  }
+
+  for (const country of pool) {
+    if (chosen.length >= 5) break;
+    if (!chosen.some(c => c.id === country.id)) {
+      chosen.push(country);
+    }
+  }
+
+  return chosen;
+}
 
 /**
  * Returns a D3 Cartographic Projection fitted to dimensions

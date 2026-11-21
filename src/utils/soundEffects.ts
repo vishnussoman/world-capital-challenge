@@ -11,9 +11,15 @@ class SoundController {
   private isMuted: boolean = false;
 
   constructor() {
-    const saved = localStorage.getItem('wcc_sound_muted');
-    if (saved) {
-      this.isMuted = saved === 'true';
+    if (typeof window !== 'undefined') {
+      try {
+        const saved = localStorage.getItem('wcc_sound_muted');
+        if (saved) {
+          this.isMuted = saved === 'true';
+        }
+      } catch {
+        // Ignore storage errors in restricted WebViews or private mode
+      }
     }
   }
 
@@ -31,7 +37,13 @@ class SoundController {
 
   public setMuted(muted: boolean) {
     this.isMuted = muted;
-    localStorage.setItem('wcc_sound_muted', String(muted));
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem('wcc_sound_muted', String(muted));
+      } catch {
+        // Ignore storage errors in restricted WebViews
+      }
+    }
   }
 
   public getMuted(): boolean {
@@ -88,8 +100,12 @@ class SoundController {
     });
 
     // Gentle haptic feedback
-    if (typeof navigator !== 'undefined' && navigator.vibrate) {
-      navigator.vibrate([40, 30, 60]);
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate([40, 30, 60]);
+      }
+    } catch {
+      // Ignore if vibration is unsupported or blocked
     }
   }
 
@@ -115,8 +131,12 @@ class SoundController {
     osc.start(now);
     osc.stop(now + 0.26);
 
-    if (typeof navigator !== 'undefined' && navigator.vibrate) {
-      navigator.vibrate([150]);
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate([150]);
+      }
+    } catch {
+      // Ignore if vibration is unsupported or blocked
     }
   }
 

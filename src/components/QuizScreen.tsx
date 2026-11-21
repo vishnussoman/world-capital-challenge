@@ -1,21 +1,30 @@
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
- * 
+ *
  * Quiz Screen Component
- * Two-stage linked quiz game with auto-zooming vector GeoJSON map,
- * streak combos, hints, timers, and celebratory game-over summary.
+ * Supports Standard Quizzes (with Region Focus), Daily World Challenge (5-nation
+ * date-seeded run), and Missed-Nation Review drills — with zero spoilers,
+ * keyboard shortcuts, Shareable Result Card, and Rewarded Free Hints.
  */
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   CountryGeoFeature,
   COUNTRIES_DATA,
-  DIFFICULTY_CONFIG
+  ContinentFilter,
+  DIFFICULTY_CONFIG,
+  getDailyChallengeCountries
 } from '../data/geoData';
 import { InteractiveMap } from './InteractiveMap';
 import { soundManager } from '../utils/soundEffects';
-import { recordGameSession, PlayerStats } from '../utils/storage';
+import {
+  Achievement,
+  getTodayDateKey,
+  PlayerStats,
+  recordGameSession,
+  RoundMasteryOutcome
+} from '../utils/storage';
 import { adManager } from '../utils/adManager';
 import confetti from 'canvas-confetti';
 import {
@@ -30,12 +39,19 @@ import {
   Lightbulb,
   Award,
   Crosshair,
-  PlayCircle
+  PlayCircle,
+  Share2,
+  Check,
+  Calendar,
+  Target
 } from 'lucide-react';
 
 interface QuizScreenProps {
   difficulty: 1 | 2 | 3 | 4;
   gameMode: 'dual' | 'country_only' | 'capital_only';
+  region?: ContinentFilter;
+  isDailyChallenge?: boolean;
+  initialCountry?: CountryGeoFeature | null;
   onExit: () => void;
   onStatsUpdated: (stats: PlayerStats) => void;
 }
@@ -50,17 +66,28 @@ interface QuestionRecord {
   userCapitalChoice?: string;
 }
 
+const MODE_LABELS: Record<'dual' | 'country_only' | 'capital_only', string> = {
+  dual: '2-Stage Combo',
+  country_only: 'Country Only',
+  capital_only: 'Capital Only'
+};
+
 export const QuizScreen: React.FC<QuizScreenProps> = ({
   difficulty,
   gameMode,
+  region = 'All',
+  isDailyChallenge = false,
+  initialCountry = null,
   onExit,
   onStatsUpdated
 }) => {
-  const diffConfig = DIFFICULTY_CONFIG[difficulty];
-  const TOTAL_ROUNDS = 10;
+  const effectiveDifficulty: 1 | 2 | 3 | 4 = isDailyChallenge ? 2 : difficulty;
+  const effectiveMode: 'dual' | 'country_only' | 'capital_only' = isDailyChallenge ? 'dual' : gameMode;
+  const diffConfig = DIFFICULTY_CONFIG[effectiveDifficulty];
 
-  // Question Deck
+  // Question Deck & Active Drill State
   const [deck, setDeck] = useState<CountryGeoFeature[]>([]);
+  const [isReviewDrill, setIsReviewDrill] = useState(false);
   const [roundIndex, setRoundIndex] = useState(0);
   const [stage, setStage] = useState<QuizStage>('country_quiz');
 
@@ -69,8 +96,11 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
   const [streak, setStreak] = useState(0);
   const [maxStreak, setMaxStreak] = useState(0);
   const [history, setHistory] = useState<QuestionRecord[]>([]);
+  const [unlockedAchievements, setUnlockedAchievements] = useState<Achievement[]>([]);
+  const [shareCopied, setShareCopied] = useState(false);
 
   // Current Question Data
+  const totalRounds = Math.max(deck.length, 1);
   const currentCountry = deck[roundIndex];
   const [countryOptions, setCountryOptions] = useState<string[]>([]);
   const [capitalOptions, setCapitalOptions] = useState<string[]>([]);
@@ -78,38 +108,90 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
   // Selection & Feedback States
   const [selectedAnswer, setSelectedAnswer] = useState<string | null>(null);
   const [isAnswerCorrect, setIsAnswerCorrect] = useState<boolean | null>(null);
+  const [lastPointsEarned, setLastPointsEarned] = useState<number>(0);
   const [isAnsweringLocked, setIsAnsweringLocked] = useState(false);
   const [dualStageChoice, setDualStageChoice] = useState<{ isCorrect: boolean; choice: string } | null>(null);
+  const [confirmExit, setConfirmExit] = useState(false);
 
   // Timer, Hints & Rewarded Ad state
   const [timeLeft, setTimeLeft] = useState(diffConfig.timePerQuestion);
   const [hintsRevealed, setHintsRevealed] = useState(0);
   const [freeHintsUsed, setFreeHintsUsed] = useState(0);
   const [isWatchingAd, setIsWatchingAd] = useState(false);
+  const [isTransitioning, setIsTransitioning] = useState(false);
   const [isZenMode, setIsZenMode] = useState(false);
   const [isLockingOn, setIsLockingOn] = useState(false);
   const timerRef = useRef<number | null>(null);
+  const advanceTimeoutRef = useRef<number | null>(null);
 
-  const buildShuffledDeck = useCallback(() => {
-    const eligible = COUNTRIES_DATA.filter(c => c.difficulty <= difficulty);
-    const pool = eligible.length >= TOTAL_ROUNDS ? eligible : COUNTRIES_DATA;
-    return [...pool].sort(() => Math.random() - 0.5).slice(0, TOTAL_ROUNDS);
-  }, [difficulty]);
+  const clearPendingTimers = useCallback(() => {
+    if (timerRef.current !== null) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    if (advanceTimeoutRef.current !== null) {
+      clearTimeout(advanceTimeoutRef.current);
+      advanceTimeoutRef.current = null;
+    }
+  }, []);
 
-  // Initialize deck based on difficulty
+  // Ensure all active intervals and delayed transitions are cancelled on unmount
   useEffect(() => {
-    setDeck(buildShuffledDeck());
+    return () => clearPendingTimers();
+  }, [clearPendingTimers]);
+
+  const buildShuffledDeck = useCallback(
+    (leadCountry?: CountryGeoFeature | null) => {
+      if (isDailyChallenge) {
+        return getDailyChallengeCountries(getTodayDateKey());
+      }
+
+      const regionPool =
+        region === 'All'
+          ? COUNTRIES_DATA
+          : COUNTRIES_DATA.filter(c => c.continent === region);
+
+      const difficultyFiltered = regionPool.filter(c => c.difficulty <= effectiveDifficulty);
+      const pool =
+        difficultyFiltered.length >= Math.min(10, regionPool.length)
+          ? difficultyFiltered
+          : regionPool.length > 0
+          ? regionPool
+          : COUNTRIES_DATA;
+
+      const targetSize = Math.min(10, pool.length);
+
+      if (leadCountry) {
+        const rest = pool
+          .filter(c => c.id !== leadCountry.id)
+          .sort(() => Math.random() - 0.5)
+          .slice(0, Math.max(0, targetSize - 1));
+        return [leadCountry, ...rest];
+      }
+
+      return [...pool].sort(() => Math.random() - 0.5).slice(0, targetSize);
+    },
+    [effectiveDifficulty, region, isDailyChallenge]
+  );
+
+  // Initialize deck when mode/difficulty/region changes
+  useEffect(() => {
+    setDeck(buildShuffledDeck(initialCountry));
+    setIsReviewDrill(false);
     setRoundIndex(0);
     setScore(0);
     setStreak(0);
     setMaxStreak(0);
     setHistory([]);
+    setUnlockedAchievements([]);
+    setShareCopied(false);
     setDualStageChoice(null);
     setFreeHintsUsed(0);
-    setStage(gameMode === 'capital_only' ? 'capital_quiz' : 'country_quiz');
-  }, [difficulty, gameMode, buildShuffledDeck]);
+    setConfirmExit(false);
+    setStage(effectiveMode === 'capital_only' ? 'capital_quiz' : 'country_quiz');
+  }, [effectiveDifficulty, effectiveMode, region, isDailyChallenge, initialCountry, buildShuffledDeck]);
 
-  // Generate options when round or stage changes with guaranteed 4 unique options
+  // Generate 4 unique, regionally plausible multiple-choice options
   const setupOptions = useCallback(() => {
     if (!currentCountry) return;
 
@@ -153,6 +235,7 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
 
     setSelectedAnswer(null);
     setIsAnswerCorrect(null);
+    setLastPointsEarned(0);
     setIsAnsweringLocked(false);
     setHintsRevealed(0);
     setFreeHintsUsed(0);
@@ -169,19 +252,19 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
 
   useEffect(() => {
     if (stage !== 'summary') {
-      setupOptions();
+      return setupOptions();
     }
   }, [roundIndex, stage, setupOptions]);
 
-  // Countdown Timer with Camera Lock-On Grace Period, Zen Mode & Rewarded Ad pause support
+  // Countdown Timer with Camera Lock-On Grace Period, Zen Mode, Exit Guard & Rewarded Ad pause
   useEffect(() => {
-    if (stage === 'summary' || isAnsweringLocked || isZenMode || isLockingOn || isWatchingAd) return;
+    if (stage === 'summary' || isAnsweringLocked || isZenMode || isLockingOn || isWatchingAd || confirmExit) return;
 
     timerRef.current = window.setInterval(() => {
       setTimeLeft(prev => {
         if (prev <= 1) {
           clearInterval(timerRef.current!);
-          handleAnswer('TIME_OUT');
+          handleAnswerRef.current('TIME_OUT');
           return 0;
         }
         if (prev <= 5) {
@@ -194,12 +277,13 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
     return () => {
       if (timerRef.current) clearInterval(timerRef.current);
     };
-  }, [roundIndex, stage, isAnsweringLocked, isZenMode, isLockingOn, isWatchingAd]);
+  }, [roundIndex, stage, isAnsweringLocked, isZenMode, isLockingOn, isWatchingAd, confirmExit]);
 
-  // Answer handler
+  // Answer handler (computes exact nextScore & nextMaxStreak to avoid final-round closure staleness)
   const handleAnswer = (choice: string) => {
     if (isAnsweringLocked || !currentCountry) return;
     setIsAnsweringLocked(true);
+    setConfirmExit(false);
     if (timerRef.current) clearInterval(timerRef.current);
 
     setSelectedAnswer(choice);
@@ -209,13 +293,16 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
     const isCorrect = choice === correctAnswer;
     setIsAnswerCorrect(isCorrect);
 
+    let nextScore = score;
+    let nextMaxStreak = maxStreak;
+
     if (isCorrect) {
       soundManager.playCorrect();
       const newStreak = streak + 1;
       setStreak(newStreak);
-      setMaxStreak(prev => Math.max(prev, newStreak));
+      nextMaxStreak = Math.max(maxStreak, newStreak);
+      setMaxStreak(nextMaxStreak);
 
-      // Calculate score with streak multiplier and speed bonus (no timer bonus in Zen mode)
       const streakMultiplier = 1 + Math.min(newStreak - 1, 5) * 0.25;
       const speedBonus = isZenMode ? 0 : timeLeft * 4;
       const paidHints = Math.max(0, hintsRevealed - freeHintsUsed);
@@ -224,43 +311,53 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
         Math.round((diffConfig.pointsPerCorrect + speedBonus - hintPenalty) * streakMultiplier),
         25
       );
-      setScore(prev => prev + roundScore);
+      setLastPointsEarned(roundScore);
+      nextScore = score + roundScore;
+      setScore(nextScore);
     } else {
       soundManager.playWrong();
+      setLastPointsEarned(0);
       setStreak(0);
     }
 
-    // Advance flow
-    setTimeout(() => {
+    // Advance flow (tracked via ref so exit/unmount/restart cancels cleanly)
+    if (advanceTimeoutRef.current !== null) {
+      clearTimeout(advanceTimeoutRef.current);
+    }
+    advanceTimeoutRef.current = window.setTimeout(() => {
+      advanceTimeoutRef.current = null;
       if (isCountryPhase) {
-        if (gameMode === 'dual') {
-          // Store Stage 1 country choice and transition to Stage 2 capital quiz for same country
+        if (effectiveMode === 'dual') {
           setDualStageChoice({ isCorrect, choice });
           setStage('capital_quiz');
         } else {
-          advanceRound(isCorrect, choice, undefined, undefined);
+          advanceRound(isCorrect, choice, undefined, undefined, nextScore, nextMaxStreak);
         }
       } else {
-        if (gameMode === 'dual') {
+        if (effectiveMode === 'dual') {
           advanceRound(
             dualStageChoice?.isCorrect,
             dualStageChoice?.choice,
             isCorrect,
-            choice
+            choice,
+            nextScore,
+            nextMaxStreak
           );
           setDualStageChoice(null);
         } else {
-          advanceRound(undefined, undefined, isCorrect, choice);
+          advanceRound(undefined, undefined, isCorrect, choice, nextScore, nextMaxStreak);
         }
       }
     }, 1600);
   };
 
   const advanceRound = (
-    countryCorrect?: boolean,
-    userCountryChoice?: string,
-    capitalCorrect?: boolean,
-    userCapitalChoice?: string
+    countryCorrect: boolean | undefined,
+    userCountryChoice: string | undefined,
+    capitalCorrect: boolean | undefined,
+    userCapitalChoice: string | undefined,
+    latestScore: number,
+    latestMaxStreak: number
   ) => {
     const record: QuestionRecord = {
       country: currentCountry,
@@ -273,34 +370,57 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
     const nextHistory = [...history, record];
     setHistory(nextHistory);
 
-    if (roundIndex + 1 < TOTAL_ROUNDS) {
+    if (roundIndex + 1 < deck.length) {
       setRoundIndex(prev => prev + 1);
-      setStage(gameMode === 'capital_only' ? 'capital_quiz' : 'country_quiz');
+      setStage(effectiveMode === 'capital_only' ? 'capital_quiz' : 'country_quiz');
     } else {
-      finishGame(nextHistory);
+      finishGame(nextHistory, latestScore, latestMaxStreak);
     }
   };
 
-  const finishGame = (finalHistory: QuestionRecord[]) => {
+  const finishGame = (
+    finalHistory: QuestionRecord[],
+    finalScore: number,
+    finalMaxStreak: number
+  ) => {
     setStage('summary');
     soundManager.playVictory();
 
-    // Calculate exact accuracy across all answered questions
-    const totalAnswered = finalHistory.length * (gameMode === 'dual' ? 2 : 1);
+    const totalAnswered = finalHistory.length * (effectiveMode === 'dual' ? 2 : 1);
     let correctCount = 0;
+    const masteryOutcomes: RoundMasteryOutcome[] = [];
+
     finalHistory.forEach(h => {
-      if (gameMode === 'dual') {
+      if (effectiveMode === 'dual') {
         if (h.countryAnsweredCorrectly) correctCount++;
         if (h.capitalAnsweredCorrectly) correctCount++;
-      } else if (gameMode === 'country_only') {
+        masteryOutcomes.push({
+          countryId: h.country.id,
+          passed: Boolean(h.countryAnsweredCorrectly && h.capitalAnsweredCorrectly)
+        });
+      } else if (effectiveMode === 'country_only') {
         if (h.countryAnsweredCorrectly) correctCount++;
+        masteryOutcomes.push({
+          countryId: h.country.id,
+          passed: Boolean(h.countryAnsweredCorrectly)
+        });
       } else {
         if (h.capitalAnsweredCorrectly) correctCount++;
+        masteryOutcomes.push({
+          countryId: h.country.id,
+          passed: Boolean(h.capitalAnsweredCorrectly)
+        });
       }
     });
 
+    const accuracy = totalAnswered > 0 ? Math.round((correctCount / totalAnswered) * 100) : 0;
+    let grade = 'C';
+    if (accuracy >= 90) grade = 'S';
+    else if (accuracy >= 80) grade = 'A';
+    else if (accuracy >= 65) grade = 'B';
+
     // Trigger celebratory confetti
-    if (score >= 600 || correctCount >= (totalAnswered * 0.7)) {
+    if (finalScore >= 600 || accuracy >= 70) {
       try {
         confetti({
           particleCount: 80,
@@ -312,22 +432,27 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
       }
     }
 
-    // Save to local storage
-    const storageMode =
-      gameMode === 'dual'
-        ? 'country_then_capital'
-        : gameMode === 'country_only'
-        ? 'country_only'
-        : 'capital_only';
+    const storageMode = isDailyChallenge
+      ? 'daily_challenge'
+      : effectiveMode === 'dual'
+      ? 'country_then_capital'
+      : effectiveMode === 'country_only'
+      ? 'country_only'
+      : 'capital_only';
 
-    const { stats } = recordGameSession(
-      difficulty,
-      score,
+    const { newAchievements, stats } = recordGameSession(
+      effectiveDifficulty,
+      finalScore,
       correctCount,
       totalAnswered,
-      maxStreak,
-      storageMode
+      finalMaxStreak,
+      storageMode,
+      masteryOutcomes,
+      isDailyChallenge && !isReviewDrill
+        ? { isDailyChallenge: true, dailyDateKey: getTodayDateKey(), grade }
+        : undefined
     );
+    setUnlockedAchievements(newAchievements);
     onStatsUpdated(stats);
 
     // Advance post-match interstitial frequency counter
@@ -358,95 +483,257 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
     }
   };
 
-  const handlePlayAgain = async () => {
-    soundManager.playClick();
-    await adManager.maybeShowInterstitial();
-    setDeck(buildShuffledDeck());
+  const startFreshRun = (nextDeck: CountryGeoFeature[], reviewMode: boolean) => {
+    clearPendingTimers();
+    setDeck(nextDeck);
+    setIsReviewDrill(reviewMode);
     setRoundIndex(0);
     setScore(0);
     setStreak(0);
     setMaxStreak(0);
     setHistory([]);
+    setUnlockedAchievements([]);
+    setShareCopied(false);
     setDualStageChoice(null);
     setFreeHintsUsed(0);
-    setStage(gameMode === 'capital_only' ? 'capital_quiz' : 'country_quiz');
+    setConfirmExit(false);
+    setStage(effectiveMode === 'capital_only' ? 'capital_quiz' : 'country_quiz');
+  };
+
+  const handlePlayAgain = async () => {
+    if (isTransitioning) return;
+    setIsTransitioning(true);
+    try {
+      soundManager.playClick();
+      await adManager.maybeShowInterstitial();
+      startFreshRun(buildShuffledDeck(null), false);
+    } finally {
+      setIsTransitioning(false);
+    }
+  };
+
+  const handlePracticeMissed = async (missedCountries: CountryGeoFeature[]) => {
+    if (missedCountries.length === 0 || isTransitioning) return;
+    setIsTransitioning(true);
+    try {
+      soundManager.playClick();
+      await adManager.maybeShowInterstitial();
+      startFreshRun(missedCountries, true);
+    } finally {
+      setIsTransitioning(false);
+    }
   };
 
   const handleReturnToMenu = async () => {
-    soundManager.playClick();
-    await adManager.maybeShowInterstitial();
-    onExit();
+    if (isTransitioning) return;
+    setIsTransitioning(true);
+    try {
+      clearPendingTimers();
+      soundManager.playClick();
+      await adManager.maybeShowInterstitial();
+      onExit();
+    } finally {
+      setIsTransitioning(false);
+    }
   };
 
+  const handleShareResult = async (grade: string, accuracy: number) => {
+    soundManager.playClick();
+    const emojiRow = history
+      .map(item => {
+        if (effectiveMode === 'dual') {
+          if (item.countryAnsweredCorrectly && item.capitalAnsweredCorrectly) return '🟩';
+          if (item.countryAnsweredCorrectly || item.capitalAnsweredCorrectly) return '🟨';
+          return '🟥';
+        }
+        const ok = effectiveMode === 'country_only' ? item.countryAnsweredCorrectly : item.capitalAnsweredCorrectly;
+        return ok ? '🟩' : '🟥';
+      })
+      .join('');
+
+    const headerTitle =
+      isDailyChallenge && !isReviewDrill
+        ? `World Capital Challenge · Daily ${getTodayDateKey()}`
+        : isReviewDrill
+        ? 'World Capital Challenge · Missed Nations Review'
+        : `World Capital Challenge · ${diffConfig.label}${region !== 'All' ? ` (${region})` : ''}`;
+
+    const shareText = [
+      `🌍 ${headerTitle}`,
+      `${emojiRow}`,
+      `Score: ${score.toLocaleString()} pts · Grade ${grade} · ${accuracy}% Accuracy`,
+      `Can you beat my streak (${maxStreak}x)?`
+    ].join('\n');
+
+    try {
+      if (typeof navigator !== 'undefined' && navigator.share) {
+        await navigator.share({
+          title: 'World Capital Challenge',
+          text: shareText
+        });
+        return;
+      }
+    } catch {
+      // Fall through to clipboard if share dialog was cancelled or unavailable
+    }
+
+    try {
+      await navigator.clipboard.writeText(shareText);
+      setShareCopied(true);
+      window.setTimeout(() => setShareCopied(false), 2500);
+    } catch {
+      // No-op in restricted clipboard environments
+    }
+  };
+
+  // Keyboard shortcuts (A-D or 1-4) for fast desktop answering
+  const handleAnswerRef = useRef(handleAnswer);
+  handleAnswerRef.current = handleAnswer;
+
+  useEffect(() => {
+    if (stage === 'summary' || isWatchingAd) return;
+
+    const options = stage === 'country_quiz' ? countryOptions : capitalOptions;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && confirmExit) {
+        e.preventDefault();
+        setConfirmExit(false);
+        return;
+      }
+      if (isAnsweringLocked || confirmExit) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const key = e.key.toLowerCase();
+      const keyMap: Record<string, number> = {
+        a: 0, '1': 0,
+        b: 1, '2': 1,
+        c: 2, '3': 2,
+        d: 3, '4': 3
+      };
+      const idx = keyMap[key];
+      if (idx !== undefined && options[idx]) {
+        e.preventDefault();
+        handleAnswerRef.current(options[idx]);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [stage, isAnsweringLocked, isWatchingAd, confirmExit, countryOptions, capitalOptions]);
+
   if (stage === 'summary') {
-    const totalPossible = history.length * (gameMode === 'dual' ? 2 : 1);
+    const totalPossible = history.length * (effectiveMode === 'dual' ? 2 : 1);
     let correctCount = 0;
+    const missedCountries: CountryGeoFeature[] = [];
+
     history.forEach(h => {
-      if (gameMode === 'dual') {
+      if (effectiveMode === 'dual') {
         if (h.countryAnsweredCorrectly) correctCount++;
         if (h.capitalAnsweredCorrectly) correctCount++;
-      } else if (gameMode === 'country_only') {
+        if (!h.countryAnsweredCorrectly || !h.capitalAnsweredCorrectly) {
+          missedCountries.push(h.country);
+        }
+      } else if (effectiveMode === 'country_only') {
         if (h.countryAnsweredCorrectly) correctCount++;
+        else missedCountries.push(h.country);
       } else {
         if (h.capitalAnsweredCorrectly) correctCount++;
+        else missedCountries.push(h.country);
       }
     });
 
     const accuracy = totalPossible > 0 ? Math.round((correctCount / totalPossible) * 100) : 0;
-    
+
     let grade = 'C';
     if (accuracy >= 90) grade = 'S';
     else if (accuracy >= 80) grade = 'A';
     else if (accuracy >= 65) grade = 'B';
 
+    const summarySubtitle =
+      isDailyChallenge && !isReviewDrill
+        ? `Daily World Challenge (${getTodayDateKey()}) · Accuracy: ${accuracy}%`
+        : isReviewDrill
+        ? `Missed Nations Review · Accuracy: ${accuracy}%`
+        : `${diffConfig.label}${region !== 'All' ? ` · ${region}` : ''} · ${MODE_LABELS[effectiveMode]} · Accuracy: ${accuracy}%`;
+
     return (
-      <div className="flex flex-col h-full overflow-y-auto px-4 py-6 md:px-8 max-w-xl mx-auto space-y-6">
+      <div className="flex flex-col h-full overflow-y-auto overflow-x-hidden px-4 py-5 @2xl:px-8 max-w-xl mx-auto w-full space-y-5">
         {/* Victory Header */}
-        <div className="text-center space-y-2 pt-4">
-          <div className="inline-flex items-center justify-center w-16 h-16 rounded-3xl bg-amber-500/20 border border-amber-500/40 text-amber-400 mb-2">
-            <Award className="w-8 h-8" />
+        <div className="text-center space-y-1.5 pt-2">
+          <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-amber-500/15 border border-amber-500/35 text-amber-400 mb-1">
+            {isDailyChallenge && !isReviewDrill ? (
+              <Calendar className="w-7 h-7" />
+            ) : (
+              <Award className="w-7 h-7" />
+            )}
           </div>
-          <h2 className="text-2xl sm:text-3xl font-extrabold text-white">
-            Challenge Completed!
+          <h2 className="text-2xl font-extrabold text-white">
+            {isDailyChallenge && !isReviewDrill
+              ? 'Daily Challenge Complete!'
+              : isReviewDrill
+              ? 'Review Drill Complete!'
+              : 'Challenge Completed!'}
           </h2>
-          <p className="text-xs text-slate-400">
-            {diffConfig.label} Difficulty · Mode: {gameMode.replace('_', ' ').toUpperCase()} · Accuracy: {accuracy}%
-          </p>
+          <p className="text-xs text-slate-400">{summarySubtitle}</p>
         </div>
 
         {/* Score & Grade Card */}
-        <div className="p-5 rounded-3xl bg-slate-900/80 border border-slate-800 text-center space-y-4 shadow-xl">
-          <div className="flex items-center justify-center gap-6">
-            <div>
-              <div className="text-xs text-slate-400">Final Score</div>
-              <div className="font-mono text-3xl font-black text-amber-400 tabular-nums">
+        <div className="p-4 rounded-2xl bg-slate-900/85 border border-slate-800 text-center shadow-xl">
+          <div className="grid grid-cols-3 divide-x divide-slate-800">
+            <div className="px-2">
+              <div className="text-[11px] text-slate-400">Final Score</div>
+              <div className="font-mono text-2xl sm:text-3xl font-black text-amber-400 tabular-nums mt-0.5">
                 {score.toLocaleString()}
               </div>
             </div>
-            <div className="w-px h-10 bg-slate-800" />
-            <div>
-              <div className="text-xs text-slate-400">Mastery Grade</div>
-              <div className="font-mono text-3xl font-black text-emerald-400 tabular-nums">
+            <div className="px-2">
+              <div className="text-[11px] text-slate-400">Mastery Grade</div>
+              <div className="font-mono text-2xl sm:text-3xl font-black text-emerald-400 tabular-nums mt-0.5">
                 {grade}
               </div>
             </div>
-            <div className="w-px h-10 bg-slate-800" />
-            <div>
-              <div className="text-xs text-slate-400">Max Streak</div>
-              <div className="font-mono text-3xl font-black text-sky-400 tabular-nums flex items-center justify-center gap-1">
-                <Flame className="w-5 h-5 text-amber-500 fill-amber-500" />
-                {maxStreak}
+            <div className="px-2">
+              <div className="text-[11px] text-slate-400">Max Streak</div>
+              <div className="font-mono text-2xl sm:text-3xl font-black text-sky-400 tabular-nums flex items-center justify-center gap-1 mt-0.5">
+                <Flame className="w-5 h-5 text-amber-500 fill-amber-500 shrink-0" />
+                <span>{maxStreak}</span>
               </div>
             </div>
           </div>
         </div>
 
+        {/* Newly Unlocked Achievements Celebration */}
+        {unlockedAchievements.length > 0 && (
+          <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/35 space-y-2">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+              <Award className="w-3.5 h-3.5" />
+              <span>
+                {unlockedAchievements.length === 1
+                  ? 'New Achievement Unlocked!'
+                  : `${unlockedAchievements.length} New Achievements Unlocked!`}
+              </span>
+            </div>
+            <div className="space-y-1.5">
+              {unlockedAchievements.map(ach => (
+                <div key={ach.id} className="flex items-center gap-2.5 text-xs">
+                  <span className="text-lg shrink-0">{ach.icon}</span>
+                  <div className="min-w-0">
+                    <span className="font-bold text-white">{ach.title}</span>
+                    <span className="text-slate-300"> — {ach.description}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* Round Breakdown Review */}
         <div className="space-y-2">
-          <h3 className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
-            Match Review ({history.length} Nations · {correctCount}/{totalPossible} Correct)
-          </h3>
-          <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
+              Match Review ({history.length} Nations · {correctCount}/{totalPossible} Correct)
+            </h3>
+          </div>
+          <div className="rounded-2xl bg-slate-900/60 border border-slate-800/90 divide-y divide-slate-800/80 max-h-56 @3xl:max-h-72 overflow-y-auto">
             {history.map((item, idx) => {
               const countryOk = item.countryAnsweredCorrectly;
               const capitalOk = item.capitalAnsweredCorrectly;
@@ -454,12 +741,12 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
               return (
                 <div
                   key={idx}
-                  className="flex items-center justify-between p-3 rounded-xl bg-slate-900/50 border border-slate-800/80 text-xs"
+                  className="flex items-center justify-between px-3.5 py-2.5 text-xs"
                 >
                   <div className="flex items-center gap-2.5 min-w-0 pr-2">
                     <span className="text-lg shrink-0">{item.country.flag}</span>
                     <div className="min-w-0">
-                      <div className="font-semibold text-slate-200 truncate">{item.country.name}</div>
+                      <div className="font-semibold text-slate-100 truncate">{item.country.name}</div>
                       <div className="text-[11px] text-slate-400 truncate">
                         Capital: <span className="text-amber-400">{item.country.capital}</span>
                       </div>
@@ -467,30 +754,28 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
                   </div>
 
                   <div className="shrink-0 flex items-center gap-1.5">
-                    {gameMode === 'dual' ? (
+                    {effectiveMode === 'dual' ? (
                       countryOk && capitalOk ? (
-                        <span className="text-emerald-400 font-medium flex items-center gap-1 text-[11px] bg-emerald-500/10 px-2 py-0.5 rounded-lg border border-emerald-500/20">
-                          <CheckCircle2 className="w-3.5 h-3.5" /> 2/2 Perfect
+                        <span className="text-emerald-400 font-semibold flex items-center gap-1 text-[11px]">
+                          <CheckCircle2 className="w-3.5 h-3.5" /> 2/2
                         </span>
                       ) : countryOk || capitalOk ? (
-                        <span className="text-amber-400 font-medium flex items-center gap-1 text-[11px] bg-amber-500/10 px-2 py-0.5 rounded-lg border border-amber-500/20">
-                          <CheckCircle2 className="w-3.5 h-3.5" /> 1/2 Partial
+                        <span className="text-amber-400 font-semibold flex items-center gap-1 text-[11px]">
+                          <CheckCircle2 className="w-3.5 h-3.5" /> 1/2
                         </span>
                       ) : (
-                        <span className="text-rose-400 font-medium flex items-center gap-1 text-[11px] bg-rose-500/10 px-2 py-0.5 rounded-lg border border-rose-500/20">
-                          <XCircle className="w-3.5 h-3.5" /> 0/2 Missed
+                        <span className="text-rose-400 font-semibold flex items-center gap-1 text-[11px]">
+                          <XCircle className="w-3.5 h-3.5" /> 0/2
                         </span>
                       )
+                    ) : (effectiveMode === 'country_only' ? countryOk : capitalOk) ? (
+                      <span className="text-emerald-400 font-semibold flex items-center gap-1 text-[11px]">
+                        <CheckCircle2 className="w-3.5 h-3.5" /> Correct
+                      </span>
                     ) : (
-                      (gameMode === 'country_only' ? countryOk : capitalOk) ? (
-                        <span className="text-emerald-400 font-medium flex items-center gap-1">
-                          <CheckCircle2 className="w-4 h-4" /> Correct
-                        </span>
-                      ) : (
-                        <span className="text-rose-400 font-medium flex items-center gap-1">
-                          <XCircle className="w-4 h-4" /> Missed
-                        </span>
-                      )
+                      <span className="text-rose-400 font-semibold flex items-center gap-1 text-[11px]">
+                        <XCircle className="w-3.5 h-3.5" /> Missed
+                      </span>
                     )}
                   </div>
                 </div>
@@ -499,23 +784,63 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
           </div>
         </div>
 
-        {/* Action Buttons */}
-        <div className="grid grid-cols-2 gap-3 pt-2">
-          <button
-            onClick={() => void handlePlayAgain()}
-            className="py-3.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer shadow-lg shadow-amber-950"
-          >
-            <RotateCcw className="w-4 h-4" />
-            <span>Play Again</span>
-          </button>
+        {/* Product Retention & Growth Actions */}
+        <div className="space-y-2.5 pt-1 pb-4">
+          {missedCountries.length > 0 && (
+            <button
+              type="button"
+              disabled={isTransitioning}
+              onClick={() => void handlePracticeMissed(missedCountries)}
+              className="w-full min-h-[46px] py-3 px-4 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-200 font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <Target className="w-4 h-4 text-sky-400" />
+              <span>
+                Practice {missedCountries.length} Missed{' '}
+                {missedCountries.length === 1 ? 'Nation' : 'Nations'} Now
+              </span>
+            </button>
+          )}
 
-          <button
-            onClick={() => void handleReturnToMenu()}
-            className="py-3.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 font-semibold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
-          >
-            <Home className="w-4 h-4" />
-            <span>Main Menu</span>
-          </button>
+          <div className="grid grid-cols-3 gap-2">
+            <button
+              type="button"
+              disabled={isTransitioning}
+              onClick={() => void handlePlayAgain()}
+              className="min-h-[46px] py-3 px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-lg shadow-amber-950/60 disabled:opacity-50"
+            >
+              <RotateCcw className="w-4 h-4 shrink-0" />
+              <span>Play Again</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={isTransitioning}
+              onClick={() => void handleShareResult(grade, accuracy)}
+              className="min-h-[46px] py-3 px-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              {shareCopied ? (
+                <>
+                  <Check className="w-4 h-4 shrink-0" />
+                  <span>Copied!</span>
+                </>
+              ) : (
+                <>
+                  <Share2 className="w-4 h-4 shrink-0" />
+                  <span>Share</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              disabled={isTransitioning}
+              onClick={() => void handleReturnToMenu()}
+              className="min-h-[46px] py-3 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <Home className="w-4 h-4 shrink-0" />
+              <span>Menu</span>
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -526,7 +851,7 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
     return (
       <div className="flex flex-col items-center justify-center h-full bg-slate-950 text-slate-400 gap-3">
         <div className="w-8 h-8 border-2 border-amber-500 border-t-transparent rounded-full animate-spin" />
-        <span className="text-xs font-mono tracking-wide">Calibrating satellite telemetry...</span>
+        <span className="text-xs font-medium tracking-wide">Loading world map...</span>
       </div>
     );
   }
@@ -539,58 +864,82 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
   return (
     <div className="flex flex-col h-full bg-slate-950 text-slate-100 overflow-hidden">
       {/* Top Game HUD Bar */}
-      <div className="flex items-center justify-between px-4 py-3 bg-slate-900/90 border-b border-slate-800 shrink-0">
-        <div className="flex items-center gap-3">
+      <div className="flex items-center justify-between px-3 sm:px-4 py-2.5 bg-slate-900/90 border-b border-slate-800 shrink-0 gap-2">
+        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
           <button
+            type="button"
             onClick={() => {
               soundManager.playClick();
-              onExit();
+              if (roundIndex > 0 || score > 0) {
+                setConfirmExit(true);
+              } else {
+                onExit();
+              }
             }}
-            className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 flex items-center justify-center text-slate-300 hover:text-white transition-colors"
+            aria-label="Exit Quiz"
+            className="w-10 h-10 rounded-xl bg-slate-800 hover:bg-slate-700 flex items-center justify-center text-slate-300 hover:text-white transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
           >
             <ArrowLeft className="w-4 h-4" />
           </button>
 
-          <div>
-            <div className="text-xs font-semibold text-slate-200">
-              Round {roundIndex + 1} / {TOTAL_ROUNDS}
+          <div className="min-w-0">
+            <div className="text-xs sm:text-sm font-bold text-slate-100 leading-tight tabular-nums flex items-center gap-1.5">
+              <span>
+                Round {roundIndex + 1} / {totalRounds}
+              </span>
+              {isDailyChallenge && !isReviewDrill && (
+                <span className="text-[10px] font-semibold uppercase tracking-wide text-amber-400">
+                  · Daily
+                </span>
+              )}
+              {isReviewDrill && (
+                <span className="text-[10px] font-semibold uppercase tracking-wide text-sky-400">
+                  · Review
+                </span>
+              )}
             </div>
-            <div className="text-[10px] text-slate-400">
-              {isCountryPhase ? 'Stage 1: Identify Nation' : 'Stage 2: Capital City'}
+            <div className="text-[11px] text-slate-400 truncate">
+              {effectiveMode === 'dual'
+                ? isCountryPhase
+                  ? 'Step 1 of 2 · Identify Country'
+                  : 'Step 2 of 2 · Capital City'
+                : isCountryPhase
+                ? 'Identify Country'
+                : 'Capital City'}
             </div>
           </div>
         </div>
 
         {/* Center / Right Metrics: Score, Streak & Timer */}
-        <div className="flex items-center gap-3">
-          {/* Streak Indicator */}
+        <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
           {streak > 1 && (
-            <div className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/10 border border-amber-500/20 text-xs font-bold text-amber-400">
-              <Flame className="w-3.5 h-3.5 fill-amber-500 text-amber-500 animate-bounce" />
+            <div className="flex items-center gap-0.5 text-xs font-mono font-bold text-amber-400 tabular-nums">
+              <Flame className="w-3.5 h-3.5 fill-amber-500 text-amber-500 shrink-0" />
               <span>{streak}x</span>
             </div>
           )}
 
-          {/* Current Score */}
           <div className="text-right">
-            <div className="text-[10px] text-slate-400">Score</div>
-            <div className="font-mono text-sm font-bold text-amber-400 tabular-nums">
+            <div className="text-[10px] text-slate-400 leading-none">Score</div>
+            <div className="font-mono text-xs sm:text-sm font-bold text-amber-400 tabular-nums mt-0.5">
               {score.toLocaleString()}
             </div>
           </div>
 
-          {/* Timer / Lock-on / Zen Mode Badge */}
           <button
             type="button"
-            onClick={() => setIsZenMode(prev => !prev)}
+            onClick={() => {
+              soundManager.playClick();
+              setIsZenMode(prev => !prev);
+            }}
             title={
               isZenMode
                 ? 'Zen Mode Active (Untimed) — tap to enable timed mode'
                 : 'Timed Mode — tap to switch to Zen Mode (untimed)'
             }
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-xs font-mono font-bold tabular-nums transition-all cursor-pointer hover:scale-105 active:scale-95 ${
+            className={`min-h-[38px] flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-xl border text-xs font-mono font-bold tabular-nums transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
               isLockingOn
-                ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300 animate-pulse'
+                ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
                 : isZenMode
                 ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
                 : timeLeft <= 5
@@ -600,13 +949,13 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
           >
             {isLockingOn ? (
               <>
-                <Crosshair className="w-3.5 h-3.5 text-cyan-400 animate-spin" />
-                <span className="text-[11px] font-sans font-medium">Focusing</span>
+                <Crosshair className="w-3.5 h-3.5 text-sky-400 animate-spin" />
+                <span className="hidden min-[380px]:inline text-[11px] font-sans font-semibold">Focusing</span>
               </>
             ) : isZenMode ? (
               <>
                 <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
-                <span className="text-[11px] font-sans font-medium">Zen (∞)</span>
+                <span className="text-[11px] font-sans font-semibold">Zen</span>
               </>
             ) : (
               <>
@@ -618,20 +967,51 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
         </div>
       </div>
 
-      {/* Tactile Progress Bar Strip across 10 rounds */}
+      {/* Inline Exit Match Confirmation Guard */}
+      {confirmExit && (
+        <div className="px-4 py-2.5 bg-slate-900 border-b border-amber-500/30 flex items-center justify-between gap-3 shrink-0 text-xs">
+          <span className="text-slate-200 font-medium">
+            Leave this match? Your current round progress will be lost.
+          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setConfirmExit(false)}
+              className="min-h-[34px] px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium cursor-pointer"
+            >
+              Resume
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                clearPendingTimers();
+                onExit();
+              }}
+              className="min-h-[34px] px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold cursor-pointer"
+            >
+              Exit Match
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Tactile Progress Bar Strip across rounds */}
       <div className="w-full bg-slate-900/80 h-1 shrink-0 relative overflow-hidden">
         <div
           className="h-full bg-gradient-to-r from-amber-500 via-amber-400 to-amber-300 transition-all duration-300 ease-out"
           style={{
-            width: `${Math.min(100, Math.max(8, ((roundIndex + (isCountryPhase ? 0.5 : 1)) / TOTAL_ROUNDS) * 100))}%`
+            width: `${Math.min(
+              100,
+              Math.max(8, ((roundIndex + (isCountryPhase ? 0.5 : 1)) / totalRounds) * 100)
+            )}%`
           }}
         />
       </div>
 
       {/* Main Content Area: Split between Interactive Map & Question Controls */}
-      <div className="flex-1 flex flex-col lg:flex-row overflow-hidden">
-        {/* Interactive Vector GeoJSON World Map Canvas - Dominant viewport space for maximum player support */}
-        <div className="flex-1 min-h-[290px] sm:min-h-[400px] md:min-h-[480px] lg:min-h-0 lg:h-full p-1 sm:p-2 lg:p-3 relative overflow-hidden">
+      <div className="flex-1 flex flex-col @4xl:flex-row overflow-hidden min-h-0">
+        {/* Interactive Vector GeoJSON World Map Canvas */}
+        <div className="flex-1 min-h-[175px] @xl:min-h-[220px] @4xl:min-h-0 @4xl:h-full p-1.5 @2xl:p-2.5 @4xl:p-3 relative overflow-hidden">
           <InteractiveMap
             highlightedCountryId={currentCountry?.id || null}
             autoZoomOnHighlight={true}
@@ -640,26 +1020,26 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
           />
         </div>
 
-        {/* Question & Options Deck (Anchored to right on Desktop, bottom bar on Mobile & Tablet) */}
-        <div className="shrink-0 w-full lg:w-[380px] xl:w-[420px] bg-slate-900/90 border-t lg:border-t-0 lg:border-l border-slate-800 p-2.5 sm:p-3.5 lg:p-5 flex flex-col justify-between overflow-y-auto">
+        {/* Question & Options Deck */}
+        <div className="shrink-0 w-full @4xl:w-[330px] @5xl:w-[375px] @6xl:w-[410px] bg-slate-900/90 border-t @4xl:border-t-0 @4xl:border-l border-slate-800 px-3 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] @2xl:p-4 @4xl:p-5 flex flex-col justify-between overflow-y-auto overflow-x-hidden">
           {/* Question Header */}
           <div className="space-y-1 sm:space-y-2 shrink-0">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
               <span className="text-[10px] sm:text-[11px] font-semibold tracking-wider uppercase text-amber-400">
                 {isCountryPhase ? 'Boundary Identification' : 'Capital Challenge'}
               </span>
 
               {/* Hint Triggers: Point-based Hint or Opt-in Rewarded Ad Free Hint */}
               {hintsRevealed < diffConfig.maxHints && !isAnsweringLocked && (
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1.5">
                   <button
                     type="button"
                     disabled={isWatchingAd}
                     onClick={() => void useRewardedHint()}
                     title="Watch a short ad to unlock a hint with 0 point penalty"
-                    className="flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-[10px] sm:text-[11px] font-semibold text-emerald-300 transition-colors cursor-pointer disabled:opacity-50"
+                    className="min-h-[32px] flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-[11px] font-semibold text-emerald-300 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
                   >
-                    <PlayCircle className="w-3 h-3 text-emerald-400 shrink-0" />
+                    <PlayCircle className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                     <span>Free Hint</span>
                   </button>
 
@@ -667,7 +1047,7 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
                     type="button"
                     disabled={isWatchingAd}
                     onClick={useHint}
-                    className="flex items-center gap-1 text-[10px] sm:text-[11px] text-slate-400 hover:text-amber-300 transition-colors cursor-pointer disabled:opacity-50"
+                    className="min-h-[32px] flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-800 border border-slate-700/80 text-[11px] text-slate-300 hover:text-amber-300 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
                   >
                     <Lightbulb className="w-3 h-3 text-amber-400 shrink-0" />
                     <span>-{diffConfig.hintCost}pts</span>
@@ -678,7 +1058,7 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
 
             <h3 className="text-sm sm:text-base font-bold text-white tracking-tight leading-snug">
               {isCountryPhase ? (
-                'Which country is highlighted in glowing amber on the map?'
+                'Which country is highlighted in amber on the map?'
               ) : (
                 <span className="flex items-center gap-1.5 flex-wrap">
                   <span>What is the capital of</span>
@@ -692,7 +1072,7 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
 
             {/* Revealed Hints Box */}
             {hintsRevealed > 0 && currentCountry && (
-              <div className="p-2 rounded-xl bg-amber-500/10 border border-amber-500/20 text-[11px] text-amber-200/90 space-y-0.5 animate-in fade-in">
+              <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-[11px] text-amber-200/90 space-y-0.5 animate-in fade-in">
                 {hintsRevealed >= 1 && (
                   <div>
                     <strong>Continent:</strong> {currentCountry.continent}
@@ -712,22 +1092,26 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
             )}
           </div>
 
-          {/* 4 Multiple Choice Options: 2x2 grid on mobile/tablet, stacked on desktop */}
-          <div className="grid grid-cols-2 lg:grid-cols-1 gap-2 my-1.5 sm:my-2.5 shrink-0">
+          {/* 4 Multiple Choice Options */}
+          <div className="grid grid-cols-2 @4xl:grid-cols-1 gap-2 my-2 @2xl:my-3 shrink-0">
             {currentOptions.map((option, idx) => {
               const isSelected = selectedAnswer === option;
               const isCorrectTarget = option === targetAnswer;
               const letterKey = ['A', 'B', 'C', 'D'][idx] || `${idx + 1}`;
 
-              let btnStyle = 'bg-slate-900/90 border-slate-800 text-slate-200 hover:bg-slate-800/90 hover:border-slate-700 hover:shadow-md';
-              let badgeStyle = 'bg-slate-800 text-slate-400 group-hover:text-amber-300 group-hover:bg-slate-700/80';
+              let btnStyle =
+                'bg-slate-900/90 border-slate-800 text-slate-100 hover:bg-slate-800/90 hover:border-slate-700 hover:shadow-md';
+              let badgeStyle =
+                'bg-slate-800 text-slate-400 group-hover:text-amber-300 group-hover:bg-slate-700/80';
 
               if (isAnsweringLocked) {
                 if (isCorrectTarget) {
-                  btnStyle = 'bg-emerald-500/20 border-emerald-500 text-emerald-300 ring-2 ring-emerald-500/40 font-bold shadow-lg shadow-emerald-950/40';
+                  btnStyle =
+                    'bg-emerald-500/20 border-emerald-500 text-emerald-200 ring-2 ring-emerald-500/40 font-bold shadow-lg shadow-emerald-950/40';
                   badgeStyle = 'bg-emerald-500 text-slate-950 font-black';
                 } else if (isSelected && !isCorrectTarget) {
-                  btnStyle = 'bg-rose-500/20 border-rose-500 text-rose-300 ring-2 ring-rose-500/40 shadow-lg shadow-rose-950/40';
+                  btnStyle =
+                    'bg-rose-500/20 border-rose-500 text-rose-200 ring-2 ring-rose-500/40 shadow-lg shadow-rose-950/40';
                   badgeStyle = 'bg-rose-500 text-slate-950 font-black';
                 } else {
                   btnStyle = 'opacity-35 bg-slate-900/50 border-slate-800/80 text-slate-500';
@@ -738,12 +1122,15 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
               return (
                 <button
                   key={idx}
-                  disabled={isAnsweringLocked}
+                  type="button"
+                  disabled={isAnsweringLocked || isWatchingAd}
                   onClick={() => handleAnswer(option)}
-                  className={`group w-full min-h-[46px] py-2 px-2.5 sm:px-3 rounded-xl border text-left text-xs sm:text-sm font-semibold flex items-center justify-between transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${btnStyle}`}
+                  className={`group w-full min-h-[48px] py-2.5 px-3 rounded-xl border text-left text-xs sm:text-sm font-semibold flex items-center justify-between transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${btnStyle}`}
                 >
                   <div className="flex items-center gap-2.5 min-w-0 pr-1">
-                    <span className={`w-5 h-5 rounded-lg flex items-center justify-center font-mono text-[10px] shrink-0 transition-colors ${badgeStyle}`}>
+                    <span
+                      className={`w-6 h-6 rounded-lg flex items-center justify-center font-mono text-[11px] shrink-0 transition-colors ${badgeStyle}`}
+                    >
                       {letterKey}
                     </span>
                     <span className="truncate">{option}</span>
@@ -759,11 +1146,52 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
             })}
           </div>
 
-          {/* Factoid or Footer Note when answered */}
-          {isAnsweringLocked && currentCountry && (
-            <div className="p-2 sm:p-2.5 rounded-xl bg-slate-800/60 border border-slate-700/60 text-[11px] text-slate-300 animate-in fade-in line-clamp-2">
-              <span className="text-amber-400 font-semibold">Did you know? </span>
-              {currentCountry.funFact}
+          {/* Explicit Status Feedback Banner & Factoid */}
+          {isAnsweringLocked && currentCountry ? (
+            <div className="space-y-1.5 animate-in fade-in shrink-0">
+              <div
+                role="status"
+                aria-live="polite"
+                className={`px-3 py-2 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2 ${
+                  isAnswerCorrect
+                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                    : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                }`}
+              >
+                <span className="flex items-center gap-1.5 truncate">
+                  {isAnswerCorrect ? (
+                    <>
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span>Correct!</span>
+                    </>
+                  ) : selectedAnswer === 'TIME_OUT' ? (
+                    <>
+                      <XCircle className="w-4 h-4 shrink-0" />
+                      <span className="truncate">Time&apos;s up · {targetAnswer}</span>
+                    </>
+                  ) : (
+                    <>
+                      <XCircle className="w-4 h-4 shrink-0" />
+                      <span className="truncate">Answer: {targetAnswer}</span>
+                    </>
+                  )}
+                </span>
+                {isAnswerCorrect && lastPointsEarned > 0 && (
+                  <span className="font-mono tabular-nums text-amber-300 shrink-0">
+                    +{lastPointsEarned} pts
+                  </span>
+                )}
+              </div>
+
+              <div className="p-2.5 rounded-xl bg-slate-800/60 border border-slate-700/60 text-[11px] text-slate-300 line-clamp-2">
+                <span className="text-amber-400 font-semibold">Did you know? </span>
+                {currentCountry.funFact}
+              </div>
+            </div>
+          ) : (
+            <div className="hidden @4xl:block text-[11px] text-slate-500 text-center pt-1">
+              Tip: Press <span className="font-mono text-slate-400">A–D</span> or{' '}
+              <span className="font-mono text-slate-400">1–4</span> to answer quickly
             </div>
           )}
         </div>

@@ -48,7 +48,9 @@ interface InteractiveMapProps {
   showLabels?: boolean;
   interactive?: boolean;
   focusCountryId?: string | null;
+  focusContinent?: string | null;
   autoZoomOnHighlight?: boolean;
+  compactMode?: boolean;
 }
 
 const MAP_WIDTH = 1200;
@@ -168,7 +170,9 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
   showLabels = false,
   interactive = true,
   focusCountryId,
-  autoZoomOnHighlight = true
+  focusContinent,
+  autoZoomOnHighlight = true,
+  compactMode = false
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -178,6 +182,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
   const [isDragging, setIsDragging] = useState(false);
   const dragStartRef = useRef({ x: 0, y: 0 });
   const transformStartRef = useRef({ x: 0, y: 0 });
+  const didDragRef = useRef(false);
 
   // Map Feature Toggles & Themes
   const [theme, setTheme] = useState<MapTheme>('satellite');
@@ -239,14 +244,19 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
 
     const [cx, cy] = projectCoordinates(projection, country.centroid[0], country.centroid[1]);
 
+    // Handle antimeridian-crossing archipelagos (e.g., Fiji) whose projected bounds wrap full width
+    const isAntimeridianIsland = countryWidth > 1000 && countryHeight < 120;
+
     // Calculate optimal zoom scale with padding
-    const targetScale = Math.min(
-      Math.max(
-        Math.min((MAP_WIDTH * 0.44) / countryWidth, (MAP_HEIGHT * 0.44) / countryHeight),
-        1.8
-      ),
-      8
-    );
+    const targetScale = isAntimeridianIsland
+      ? 4.2
+      : Math.min(
+          Math.max(
+            Math.min((MAP_WIDTH * 0.44) / countryWidth, (MAP_HEIGHT * 0.44) / countryHeight),
+            1.8
+          ),
+          8
+        );
 
     const targetX = MAP_WIDTH / 2 - cx * targetScale;
     const targetY = MAP_HEIGHT / 2 - cy * targetScale;
@@ -271,39 +281,62 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
   }, [focusCountryId, highlightedCountryId, autoZoomOnHighlight, zoomToCountry]);
 
   // Jump to continent preset
-  const jumpToContinent = (preset: typeof CONTINENT_PRESETS[0]) => {
-    soundManager.playClick();
+  const jumpToContinent = useCallback((preset: typeof CONTINENT_PRESETS[0], silent = false) => {
+    if (!silent) soundManager.playClick();
     if (preset.name === 'world') {
-      resetView();
+      if (!silent) soundManager.playClick();
+      setTransform({ scale: 1, x: 0, y: 0 });
       return;
     }
     const [cx, cy] = projectCoordinates(projection, preset.centroid[0], preset.centroid[1]);
     const targetX = MAP_WIDTH / 2 - cx * preset.scale;
     const targetY = MAP_HEIGHT / 2 - cy * preset.scale;
-    soundManager.playZoom();
+    if (!silent) soundManager.playZoom();
     setTransform({
       scale: preset.scale,
       x: targetX,
       y: targetY
     });
-  };
+  }, [projection]);
 
-  // Mouse pan handlers
+  // Sync map camera when PracticeScreen continent filter changes
+  useEffect(() => {
+    if (!focusContinent) return;
+    if (focusContinent === 'All') {
+      setTransform({ scale: 1, x: 0, y: 0 });
+      return;
+    }
+    const preset = CONTINENT_PRESETS.find(
+      p => p.label.toLowerCase() === focusContinent.toLowerCase()
+    );
+    if (preset) {
+      jumpToContinent(preset, true);
+    }
+  }, [focusContinent, jumpToContinent]);
+
+  // Mouse pan handlers (scaled to SVG viewBox units with drag-threshold click guard)
   const handleMouseDown = (e: React.MouseEvent) => {
     if (!interactive) return;
     setIsDragging(true);
+    didDragRef.current = false;
     dragStartRef.current = { x: e.clientX, y: e.clientY };
     transformStartRef.current = { x: transform.x, y: transform.y };
   };
 
   const handleMouseMove = (e: React.MouseEvent) => {
     if (!interactive || !isDragging) return;
-    const dx = e.clientX - dragStartRef.current.x;
-    const dy = e.clientY - dragStartRef.current.y;
+    const rawDx = e.clientX - dragStartRef.current.x;
+    const rawDy = e.clientY - dragStartRef.current.y;
+    if (Math.hypot(rawDx, rawDy) > 6) {
+      didDragRef.current = true;
+    }
+    const rect = containerRef.current?.getBoundingClientRect();
+    const scaleX = rect && rect.width > 0 ? MAP_WIDTH / rect.width : 1;
+    const scaleY = rect && rect.height > 0 ? MAP_HEIGHT / rect.height : 1;
     setTransform(prev => ({
       ...prev,
-      x: transformStartRef.current.x + dx,
-      y: transformStartRef.current.y + dy
+      x: transformStartRef.current.x + rawDx * scaleX,
+      y: transformStartRef.current.y + rawDy * scaleY
     }));
   };
 
@@ -336,20 +369,22 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
     };
   }, [interactive]);
 
-  // Touch handlers
+  // Touch handlers (1-finger pan scaled to SVG viewBox, 2-finger pinch anchored at midpoint)
   const touchStartRef = useRef<{ dist: number; x: number; y: number } | null>(null);
 
   const handleTouchStart = (e: React.TouchEvent) => {
     if (!interactive) return;
     if (e.touches.length === 1) {
       setIsDragging(true);
+      didDragRef.current = false;
       dragStartRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
       transformStartRef.current = { x: transform.x, y: transform.y };
     } else if (e.touches.length === 2) {
       setIsDragging(false);
+      didDragRef.current = true;
       const dx = e.touches[0].clientX - e.touches[1].clientX;
       const dy = e.touches[0].clientY - e.touches[1].clientY;
-      const dist = Math.sqrt(dx * dx + dy * dy);
+      const dist = Math.max(Math.sqrt(dx * dx + dy * dy), 1);
       touchStartRef.current = {
         dist,
         x: (e.touches[0].clientX + e.touches[1].clientX) / 2,
@@ -360,24 +395,39 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
 
   const handleTouchMove = (e: React.TouchEvent) => {
     if (!interactive) return;
+    const rect = containerRef.current?.getBoundingClientRect();
+    const scaleX = rect && rect.width > 0 ? MAP_WIDTH / rect.width : 1;
+    const scaleY = rect && rect.height > 0 ? MAP_HEIGHT / rect.height : 1;
+
     if (e.touches.length === 1 && isDragging) {
-      const dx = e.touches[0].clientX - dragStartRef.current.x;
-      const dy = e.touches[0].clientY - dragStartRef.current.y;
+      const rawDx = e.touches[0].clientX - dragStartRef.current.x;
+      const rawDy = e.touches[0].clientY - dragStartRef.current.y;
+      if (Math.hypot(rawDx, rawDy) > 6) {
+        didDragRef.current = true;
+      }
       setTransform(prev => ({
         ...prev,
-        x: transformStartRef.current.x + dx,
-        y: transformStartRef.current.y + dy
+        x: transformStartRef.current.x + rawDx * scaleX,
+        y: transformStartRef.current.y + rawDy * scaleY
       }));
-    } else if (e.touches.length === 2 && touchStartRef.current) {
+    } else if (e.touches.length === 2 && touchStartRef.current && rect && rect.width > 0 && rect.height > 0) {
       const dx = e.touches[0].clientX - e.touches[1].clientX;
       const dy = e.touches[0].clientY - e.touches[1].clientY;
-      const dist = Math.sqrt(dx * dx + dy * dy);
+      const dist = Math.max(Math.sqrt(dx * dx + dy * dy), 1);
       const factor = dist / touchStartRef.current.dist;
 
-      setTransform(prev => ({
-        ...prev,
-        scale: Math.min(Math.max(prev.scale * factor, 0.8), 12)
-      }));
+      const midX = ((e.touches[0].clientX + e.touches[1].clientX) / 2 - rect.left) * scaleX;
+      const midY = ((e.touches[0].clientY + e.touches[1].clientY) / 2 - rect.top) * scaleY;
+
+      setTransform(prev => {
+        const newScale = Math.min(Math.max(prev.scale * factor, 0.8), 12);
+        const ratio = newScale / prev.scale;
+        return {
+          scale: newScale,
+          x: midX - (midX - prev.x) * ratio,
+          y: midY - (midY - prev.y) * ratio
+        };
+      });
       touchStartRef.current.dist = dist;
     }
   };
@@ -399,7 +449,9 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
   return (
     <div
       ref={containerRef}
-      className="relative w-full h-full overflow-hidden select-none cursor-grab active:cursor-grabbing border border-slate-800 rounded-2xl shadow-2xl transition-colors duration-500"
+      className={`relative w-full h-full overflow-hidden select-none border border-slate-800 rounded-2xl shadow-2xl transition-colors duration-500 ${
+        interactive ? 'cursor-grab active:cursor-grabbing touch-none' : ''
+      }`}
       style={{ backgroundColor: currentTheme.oceanBg }}
       onMouseDown={handleMouseDown}
       onMouseMove={handleMouseMove}
@@ -473,9 +525,9 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
                 strokeWidth="0.6"
                 strokeDasharray="3 3"
               />
-              {/* Equator */}
+              {/* Equator (0° latitude = 90° radius from North Pole) */}
               <path
-                d={pathGenerator(d3.geoCircle().center([0, 0]).radius(89.99)()) || ''}
+                d={pathGenerator(d3.geoCircle().center([0, 90]).radius(90)()) || ''}
                 fill="none"
                 stroke={currentTheme.graticuleMajor}
                 strokeWidth="1.2"
@@ -549,8 +601,12 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
                   className="cursor-pointer transition-all duration-150 hover:brightness-110"
                   onClick={e => {
                     e.stopPropagation();
-                    soundManager.playClick();
+                    if (didDragRef.current) {
+                      didDragRef.current = false;
+                      return;
+                    }
                     if (onCountryClick) {
+                      soundManager.playClick();
                       onCountryClick(country);
                     }
                   }}
@@ -650,6 +706,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
       </svg>
 
       {/* Top HUD Bar: Coordinated responsive header preventing Target Lock from overriding toolbar/location symbol */}
+      {!compactMode && (
       <div className="absolute top-2 left-2 right-2 sm:top-3 sm:left-3 sm:right-3 flex items-start justify-between gap-2 pointer-events-none z-20">
         {/* Left Controls Strip: Theme, Projection, Graticule & Location Pin Toggle */}
         <div className="flex items-center gap-1 sm:gap-1.5 flex-wrap pointer-events-auto max-w-[calc(100%-140px)] sm:max-w-none">
@@ -742,14 +799,21 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
                   Target Lock
                 </div>
                 <div className="hidden sm:block font-mono text-[10px] text-slate-300 tabular-nums mt-0.5">
-                  {highlightedCountry.centroid[1].toFixed(1)}°N, {highlightedCountry.centroid[0].toFixed(1)}°E
+                  {Math.abs(highlightedCountry.centroid[1]).toFixed(1)}°
+                  {highlightedCountry.centroid[1] >= 0 ? 'N' : 'S'},{' '}
+                  {Math.abs(highlightedCountry.centroid[0]).toFixed(1)}°
+                  {highlightedCountry.centroid[0] >= 0 ? 'E' : 'W'}
                 </div>
               </div>
-              <div className="hidden md:block h-3.5 sm:h-5 w-px bg-slate-700/80 shrink-0" />
-              <div className="hidden sm:block text-[10px] sm:text-[11px] text-slate-400">
-                <span className="hidden md:inline">Region: </span>
-                <span className="text-white font-medium">{highlightedCountry.continent}</span>
-              </div>
+              {showLabels && (
+                <>
+                  <div className="hidden md:block h-3.5 sm:h-5 w-px bg-slate-700/80 shrink-0" />
+                  <div className="hidden sm:block text-[10px] sm:text-[11px] text-slate-400">
+                    <span className="hidden md:inline">Region: </span>
+                    <span className="text-white font-medium">{highlightedCountry.continent}</span>
+                  </div>
+                </>
+              )}
             </div>
           ) : (
             /* Continent Quick Jumper Strip */
@@ -767,9 +831,10 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
           )}
         </div>
       </div>
+      )}
 
       {/* Bottom Left: Interactive Mini-Map / Radar Overview */}
-      {showMiniMap && (
+      {!compactMode && showMiniMap && (
         <div className="absolute bottom-3 left-3 sm:bottom-4 sm:left-4 z-20 hidden md:block">
           <div
             className="p-2 rounded-2xl border border-slate-800 shadow-2xl backdrop-blur-md space-y-1.5"
@@ -823,6 +888,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
       )}
 
       {/* Bottom Right: Floating Navigation HUD (Focus Target, Zoom In, Zoom Out, Reset) */}
+      {!compactMode && (
       <div className="absolute bottom-2.5 right-2.5 sm:bottom-4 sm:right-4 flex flex-col gap-1 sm:gap-1.5 bg-slate-950/85 backdrop-blur-xl p-1 sm:p-1.5 rounded-2xl border border-slate-700/60 shadow-2xl z-20">
         {/* Refocus Target Country Button - Instant Snapping for Player Support */}
         {highlightedCountry && (
@@ -861,6 +927,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
           <RotateCcw className="w-4 h-4" />
         </button>
       </div>
+      )}
 
       {/* Hover Inspection Card (Practice Mode only when showLabels is true) */}
       {hoveredCountry && !highlightedCountryId && showLabels && (

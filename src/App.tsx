@@ -14,7 +14,7 @@ import { PracticeScreen } from './components/PracticeScreen';
 import { StatsScreen } from './components/StatsScreen';
 import { AdBannerSlot } from './components/AdBannerSlot';
 import { AdOverlayModal } from './components/AdOverlayModal';
-import { CountryGeoFeature } from './data/geoData';
+import { CountryGeoFeature, ContinentFilter } from './data/geoData';
 import { loadPlayerStats, PlayerStats } from './utils/storage';
 import { soundManager } from './utils/soundEffects';
 import { adManager } from './utils/adManager';
@@ -22,15 +22,17 @@ import {
   Globe2,
   Gamepad2,
   Smartphone,
+  Tablet,
   Maximize2,
   Compass,
   Trophy,
   Volume2,
   VolumeX,
-  Sparkles,
   Wifi,
   BatteryMedium
 } from 'lucide-react';
+
+type ViewportFrameMode = 'full' | 'tablet' | 'phone';
 
 export default function App() {
   // Navigation Game Screen State
@@ -39,10 +41,24 @@ export default function App() {
   // Game Settings State
   const [difficulty, setDifficulty] = useState<1 | 2 | 3 | 4>(1); // Easy by default
   const [gameMode, setGameMode] = useState<'dual' | 'country_only' | 'capital_only'>('dual');
-  const [isDeviceFrame, setIsDeviceFrame] = useState(false); // Toggle phone shell vs wide canvas
+  const [region, setRegion] = useState<ContinentFilter>('All');
+  const [isDailyChallenge, setIsDailyChallenge] = useState(false);
+  const [initialQuizCountry, setInitialQuizCountry] = useState<CountryGeoFeature | null>(null);
+  const [frameMode, setFrameMode] = useState<ViewportFrameMode>('full'); // Web preview simulator (Full / Tablet / Phone)
   const [isMuted, setIsMuted] = useState(() => soundManager.getMuted());
+  const [isCompactViewport, setIsCompactViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 768 : true
+  );
+  const isNativeApp = adManager.isNative();
 
-  // Player Local Statistics (Room/DataStore emulation)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onResize = () => setIsCompactViewport(window.innerWidth < 768);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  // Player Local Statistics (Offline persistent storage)
   const [playerStats, setPlayerStats] = useState<PlayerStats>(loadPlayerStats);
 
   // Initialize Capacitor AdMob SDK (safe no-op on web preview)
@@ -65,15 +81,18 @@ export default function App() {
   const handleLaunchSingleCountryQuiz = (country: CountryGeoFeature) => {
     setDifficulty(country.difficulty);
     setGameMode('dual');
+    setRegion('All');
+    setIsDailyChallenge(false);
+    setInitialQuizCountry(country);
     setGameScreen('quiz');
   };
 
   return (
     <div className="h-[100dvh] max-h-[100dvh] bg-carto-grid text-slate-100 flex flex-col font-sans selection:bg-amber-500/30 overflow-hidden">
-      {/* Universal Top Bar Contract: 3 zones separated by gap-8 */}
-      <header className="flex items-center justify-between gap-4 sm:gap-8 px-3.5 sm:px-6 py-2 sm:py-3 bg-slate-950/85 border-b border-slate-800/90 backdrop-blur-xl shrink-0 z-50">
-        {/* Zone 1: Single text element wordmark */}
-        <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
+      {/* Universal Top Bar: clean responsive spacing across phone, 768px tablet, and desktop */}
+      <header className="flex items-center justify-between gap-3 lg:gap-8 px-3.5 sm:px-5 lg:px-6 pt-[calc(0.5rem+env(safe-area-inset-top))] pb-2 sm:py-2.5 bg-slate-950/85 border-b border-slate-800/90 backdrop-blur-xl shrink-0 z-50">
+        {/* Zone 1: Brand wordmark */}
+        <div className="flex items-center gap-2 whitespace-nowrap shrink-0">
           <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-400 shadow-sm shadow-amber-950/40">
             <Globe2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-400" />
           </div>
@@ -83,8 +102,9 @@ export default function App() {
         </div>
 
         {/* Zone 2: Concise single-line game navigation links */}
-        <nav className="hidden md:flex items-center gap-6 text-xs font-medium text-slate-400">
+        <nav className="hidden md:flex items-center gap-4 lg:gap-6 text-xs font-medium text-slate-400">
           <button
+            type="button"
             onClick={() => {
               soundManager.playClick();
               setGameScreen('home');
@@ -98,6 +118,7 @@ export default function App() {
             Play Quiz
           </button>
           <button
+            type="button"
             onClick={() => {
               soundManager.playClick();
               setGameScreen('practice');
@@ -111,6 +132,7 @@ export default function App() {
             World Explorer
           </button>
           <button
+            type="button"
             onClick={() => {
               soundManager.playClick();
               setGameScreen('stats');
@@ -127,30 +149,47 @@ export default function App() {
 
         {/* Zone 3: Primary Action & Controls */}
         <div className="flex items-center gap-2 shrink-0">
-          {/* Phone Frame Toggle */}
-          <button
-            onClick={() => {
-              soundManager.playClick();
-              setIsDeviceFrame(!isDeviceFrame);
-            }}
-            title={isDeviceFrame ? 'Switch to Full Width Canvas' : 'Simulate Android Phone Shell'}
-            className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-800 hover:border-slate-700 text-xs text-slate-300 hover:text-white transition-all whitespace-nowrap shrink-0 shadow-sm cursor-pointer"
-          >
-            {isDeviceFrame ? (
-              <>
-                <Maximize2 className="w-3.5 h-3.5" />
-                <span>Full Canvas</span>
-              </>
-            ) : (
-              <>
-                <Smartphone className="w-3.5 h-3.5" />
-                <span>Phone Frame</span>
-              </>
-            )}
-          </button>
+          {/* Viewport Frame Switcher (Web preview only — cycles Full -> Tablet -> Phone; hidden on native builds) */}
+          {!isNativeApp && (
+            <button
+              type="button"
+              onClick={() => {
+                soundManager.playClick();
+                setFrameMode(prev =>
+                  prev === 'full' ? 'tablet' : prev === 'tablet' ? 'phone' : 'full'
+                );
+              }}
+              title={
+                frameMode === 'full'
+                  ? 'Switch to Tablet Preview (768px)'
+                  : frameMode === 'tablet'
+                  ? 'Switch to Phone Preview (420px)'
+                  : 'Switch to Full Width Canvas'
+              }
+              className="hidden sm:flex items-center gap-1.5 px-2.5 lg:px-3 py-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-800 hover:border-slate-700 text-xs text-slate-300 hover:text-white transition-all whitespace-nowrap shrink-0 shadow-sm cursor-pointer"
+            >
+              {frameMode === 'full' ? (
+                <>
+                  <Tablet className="w-3.5 h-3.5" />
+                  <span className="hidden lg:inline">Tablet</span>
+                </>
+              ) : frameMode === 'tablet' ? (
+                <>
+                  <Smartphone className="w-3.5 h-3.5" />
+                  <span className="hidden lg:inline">Phone</span>
+                </>
+              ) : (
+                <>
+                  <Maximize2 className="w-3.5 h-3.5" />
+                  <span className="hidden lg:inline">Full Canvas</span>
+                </>
+              )}
+            </button>
+          )}
 
           {/* Sound Toggle */}
           <button
+            type="button"
             onClick={() => {
               const nextMuted = !isMuted;
               setIsMuted(nextMuted);
@@ -159,30 +198,36 @@ export default function App() {
               if (!nextMuted) soundManager.playClick();
             }}
             title={isMuted ? 'Unmute Sound' : 'Mute Sound'}
-            className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-slate-800 hover:bg-slate-700 flex items-center justify-center text-slate-300 hover:text-white transition-colors cursor-pointer"
+            aria-label={isMuted ? 'Unmute Sound' : 'Mute Sound'}
+            className="w-9 h-9 rounded-xl bg-slate-800 hover:bg-slate-700 flex items-center justify-center text-slate-300 hover:text-white transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
           >
-            {isMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+            {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
           </button>
         </div>
       </header>
 
       {/* Main Workspace Canvas */}
-      <main className="flex-1 flex flex-col p-0 sm:p-1.5 md:p-2 lg:p-3 overflow-hidden h-[calc(100dvh-3rem)]">
-        {/* Live Android Simulator View */}
+      <main className="flex-1 flex flex-col p-0 sm:p-1.5 md:p-2 lg:p-3 overflow-hidden min-h-0">
+        {/* Live Responsive Device / Canvas Frame */}
         <div className="flex-1 flex items-center justify-center w-full h-full overflow-hidden">
           <div
-            className={`w-full transition-all duration-300 flex flex-col h-full ${
-              isDeviceFrame
+            className={`@container w-full transition-all duration-300 flex flex-col h-full ${
+              frameMode === 'phone'
                 ? 'max-w-[420px] max-h-[820px] bg-slate-950 rounded-[44px] border-[6px] border-slate-700/80 shadow-[0_25px_60px_-15px_rgba(0,0,0,0.9)] overflow-hidden relative'
+                : frameMode === 'tablet'
+                ? 'max-w-[820px] max-h-[1080px] bg-slate-950 rounded-[28px] border-[6px] border-slate-700/80 shadow-[0_25px_60px_-15px_rgba(0,0,0,0.9)] overflow-hidden relative'
                 : 'max-w-6xl xl:max-w-7xl bg-slate-950 rounded-none sm:rounded-xl border-0 sm:border border-slate-800 shadow-2xl overflow-hidden'
             }`}
           >
-            {/* Android Phone Status Bar (if phone frame enabled) */}
-              {isDeviceFrame && (
-                <div className="flex items-center justify-between px-6 pt-3 pb-1 bg-slate-950 text-slate-400 text-[11px] font-mono select-none shrink-0 z-30">
+            {/* Device Status Bar (when Phone or Tablet frame preview is enabled) */}
+              {frameMode !== 'full' && (
+                <div className="flex items-center justify-between px-6 pt-2.5 pb-1 bg-slate-950 text-slate-400 text-[11px] font-mono select-none shrink-0 z-30">
                   <span>{currentTime}</span>
-                  {/* Camera Punchhole */}
-                  <div className="w-4 h-4 rounded-full bg-slate-900 border border-slate-800" />
+                  {frameMode === 'phone' ? (
+                    <div className="w-4 h-4 rounded-full bg-slate-900 border border-slate-800" />
+                  ) : (
+                    <span className="text-[10px] text-slate-500">Tablet Preview</span>
+                  )}
                   <div className="flex items-center gap-1.5">
                     <Wifi className="w-3.5 h-3.5" />
                     <span className="text-[10px]">5G</span>
@@ -199,7 +244,18 @@ export default function App() {
                     setDifficulty={setDifficulty}
                     gameMode={gameMode}
                     setGameMode={setGameMode}
-                    onStartGame={() => setGameScreen('quiz')}
+                    region={region}
+                    setRegion={setRegion}
+                    onStartGame={() => {
+                      setIsDailyChallenge(false);
+                      setInitialQuizCountry(null);
+                      setGameScreen('quiz');
+                    }}
+                    onStartDailyChallenge={() => {
+                      setIsDailyChallenge(true);
+                      setInitialQuizCountry(null);
+                      setGameScreen('quiz');
+                    }}
                     onOpenPractice={() => setGameScreen('practice')}
                     onOpenStats={() => setGameScreen('stats')}
                     stats={playerStats}
@@ -210,7 +266,14 @@ export default function App() {
                   <QuizScreen
                     difficulty={difficulty}
                     gameMode={gameMode}
-                    onExit={() => setGameScreen('home')}
+                    region={region}
+                    isDailyChallenge={isDailyChallenge}
+                    initialCountry={initialQuizCountry}
+                    onExit={() => {
+                      setInitialQuizCountry(null);
+                      setIsDailyChallenge(false);
+                      setGameScreen('home');
+                    }}
                     onStatsUpdated={stats => setPlayerStats(stats)}
                   />
                 )}
@@ -219,6 +282,7 @@ export default function App() {
                   <PracticeScreen
                     onBack={() => setGameScreen('home')}
                     onLaunchSingleQuiz={handleLaunchSingleCountryQuiz}
+                    masteredCountryIds={playerStats.masteredCountryIds}
                   />
                 )}
 
@@ -237,12 +301,16 @@ export default function App() {
               {/* Safe Adaptive Banner Slot (Only on Home & Stats — never during active Quiz gameplay) */}
               <AdBannerSlot
                 visible={gameScreen === 'home' || gameScreen === 'stats'}
-                bottomMarginDp={56}
+                bottomMarginDp={frameMode === 'phone' || isCompactViewport ? 56 : 0}
               />
 
-              {/* Bottom Android Navigation Bar (In-Game Navigation: Quiz, Explore, Stats) */}
+              {/* Bottom Navigation Bar (Shown on Mobile or Phone Frame — hidden on Tablet/Desktop where top nav is active) */}
               {gameScreen !== 'quiz' && (
-                <div className="grid grid-cols-3 items-center h-14 bg-slate-950/90 border-t border-slate-800/90 backdrop-blur-xl shrink-0 select-none z-30 px-2">
+                <div
+                  className={`${
+                    frameMode === 'phone' ? 'grid' : 'grid md:hidden'
+                  } grid-cols-3 items-center min-h-14 pb-[env(safe-area-inset-bottom)] bg-slate-950/95 border-t border-slate-800/90 backdrop-blur-xl shrink-0 select-none z-30 px-2`}
+                >
                   <button
                     onClick={() => {
                       soundManager.playClick();

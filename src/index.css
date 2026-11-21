@@ -1,12 +1,15 @@
 @import "tailwindcss";
 
 @layer base {
-  body {
+  html, body {
     background-color: #050811;
     color: #f1f5f9;
     font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    overflow-x: hidden;
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
   }
 
   /* Monospace fonts for coordinates, timers, and data telemetry */
@@ -67,3 +70,14 @@
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
+
+/* Accessibility: respect user reduced motion preferences */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+

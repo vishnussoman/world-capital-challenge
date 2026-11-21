@@ -1,6 +1,6 @@
 {
   "name": "World Capital Challenge",
-  "description": "Complete Android Jetpack Compose geography quiz game with interactive GeoJSON world map, country & capital challenges, and full Android Studio project exporter.",
+  "description": "Interactive offline world geography quiz and map explorer covering 168+ verified nations, daily challenges, regional drills, and capital mastery tracking.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
