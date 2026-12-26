@@ -48,34 +48,48 @@ export interface WebAdPreviewRequest {
 
 type PreviewListener = (request: WebAdPreviewRequest | null) => void;
 
-const SESSION_MATCH_COUNT_KEY = 'wcc_ad_completed_matches';
-const SESSION_LAST_INTERSTITIAL_KEY = 'wcc_ad_last_interstitial_match';
+const INTERSTITIAL_MATCH_COUNT_KEY = 'wcc_ad_completed_matches_v2';
+const INTERSTITIAL_LAST_MATCH_KEY = 'wcc_ad_last_interstitial_match_v2';
+const INTERSTITIAL_LAST_TIME_KEY = 'wcc_ad_last_interstitial_time_v2';
+const DEFAULT_INTERSTITIAL_COOLDOWN_SEC = 75;
+
+export type RewardedAdResult = 'earned' | 'dismissed' | 'unavailable';
 
 class AdManager {
   private initialized = false;
   private bannerVisible = false;
+  private bannerMarginDp: number | null = null;
   private interstitialLoaded = false;
   private rewardedLoaded = false;
   private completedMatches = 0;
   private lastInterstitialMatch = 0;
+  private lastInterstitialTimeMs = 0;
   private previewListeners = new Set<PreviewListener>();
   private activePreview: WebAdPreviewRequest | null = null;
 
   constructor() {
     if (typeof window !== 'undefined') {
       try {
-        const stored = sessionStorage.getItem(SESSION_MATCH_COUNT_KEY);
+        // Persist across app restarts so 1-match-per-session players still hit the frequency cap
+        const stored = localStorage.getItem(INTERSTITIAL_MATCH_COUNT_KEY);
         if (stored) {
           const parsed = Number.parseInt(stored, 10);
           if (!Number.isNaN(parsed) && parsed >= 0) {
             this.completedMatches = parsed;
           }
         }
-        const storedLast = sessionStorage.getItem(SESSION_LAST_INTERSTITIAL_KEY);
+        const storedLast = localStorage.getItem(INTERSTITIAL_LAST_MATCH_KEY);
         if (storedLast) {
           const parsedLast = Number.parseInt(storedLast, 10);
           if (!Number.isNaN(parsedLast) && parsedLast >= 0) {
             this.lastInterstitialMatch = parsedLast;
+          }
+        }
+        const storedTime = localStorage.getItem(INTERSTITIAL_LAST_TIME_KEY);
+        if (storedTime) {
+          const parsedTime = Number.parseInt(storedTime, 10);
+          if (!Number.isNaN(parsedTime) && parsedTime >= 0) {
+            this.lastInterstitialTimeMs = parsedTime;
           }
         }
       } catch {
@@ -96,6 +110,13 @@ class AdManager {
     const raw = import.meta.env.VITE_ADMOB_INTERSTITIAL_INTERVAL;
     const parsed = raw ? Number.parseInt(raw, 10) : 2;
     return Number.isFinite(parsed) && parsed >= 1 ? parsed : 2;
+  }
+
+  public getInterstitialCooldownMs(): number {
+    const raw = import.meta.env.VITE_ADMOB_INTERSTITIAL_COOLDOWN_SEC;
+    const parsed = raw ? Number.parseInt(raw, 10) : DEFAULT_INTERSTITIAL_COOLDOWN_SEC;
+    const seconds = Number.isFinite(parsed) && parsed >= 0 ? parsed : DEFAULT_INTERSTITIAL_COOLDOWN_SEC;
+    return seconds * 1000;
   }
 
   public getAdUnitId(format: AdFormat): string {
@@ -141,7 +162,8 @@ class AdManager {
     try {
       await AdMob.initialize({
         initializeForTesting: this.isTestingMode(),
-        maxAdContentRating: MaxAdContentRating.General
+        // Aligned with 13+ Play Console target audience for stronger fill & eCPM
+        maxAdContentRating: MaxAdContentRating.Teen
       });
 
       await AdMob.setApplicationMuted({ muted }).catch(() => {});
@@ -178,11 +200,13 @@ class AdManager {
 
   /**
    * Show Adaptive Banner anchored above the bottom navigation bar.
-   * Only call on non-quiz screens (Home / Stats) to prevent accidental taps.
+   * Only call on non-quiz screens (Home / Explorer / Stats) to prevent accidental taps.
    */
   public async showBanner(bottomMarginDp: number = 56): Promise<void> {
+    const safeMargin = Math.max(0, Math.round(bottomMarginDp));
     if (!this.isNative()) {
       this.bannerVisible = true;
+      this.bannerMarginDp = safeMargin;
       return;
     }
 
@@ -190,18 +214,22 @@ class AdManager {
       if (!this.initialized) {
         await this.initialize();
       }
-      if (this.bannerVisible) {
+      if (this.bannerVisible && this.bannerMarginDp === safeMargin) {
         await AdMob.resumeBanner();
         return;
+      }
+      if (this.bannerVisible && this.bannerMarginDp !== safeMargin) {
+        await AdMob.removeBanner().catch(() => {});
       }
       await AdMob.showBanner({
         adId: this.getAdUnitId('banner'),
         adSize: BannerAdSize.ADAPTIVE_BANNER,
         position: BannerAdPosition.BOTTOM_CENTER,
-        margin: bottomMarginDp,
+        margin: safeMargin,
         isTesting: this.isTestingMode()
       });
       this.bannerVisible = true;
+      this.bannerMarginDp = safeMargin;
     } catch {
       this.bannerVisible = false;
     }
@@ -248,12 +276,12 @@ class AdManager {
   }
 
   /**
-   * Call when a 10-round match completes to advance the frequency-cap counter.
+   * Call when a match completes to advance the persistent frequency-cap counter.
    */
   public recordCompletedMatch(): number {
     this.completedMatches += 1;
     try {
-      sessionStorage.setItem(SESSION_MATCH_COUNT_KEY, String(this.completedMatches));
+      localStorage.setItem(INTERSTITIAL_MATCH_COUNT_KEY, String(this.completedMatches));
     } catch {
       // no-op
     }
@@ -262,36 +290,43 @@ class AdManager {
 
   public shouldShowInterstitialNow(): boolean {
     const interval = this.getInterstitialInterval();
+    const cooldownMs = this.getInterstitialCooldownMs();
+    const elapsedMs = Date.now() - this.lastInterstitialTimeMs;
+    const cooldownPassed = this.lastInterstitialTimeMs === 0 || elapsedMs >= cooldownMs;
+
     return (
       this.completedMatches > 0 &&
-      this.completedMatches % interval === 0 &&
-      this.lastInterstitialMatch < this.completedMatches
+      this.completedMatches - this.lastInterstitialMatch >= interval &&
+      cooldownPassed
     );
   }
 
   private markInterstitialConsumed(): void {
     this.lastInterstitialMatch = this.completedMatches;
+    this.lastInterstitialTimeMs = Date.now();
     try {
-      sessionStorage.setItem(SESSION_LAST_INTERSTITIAL_KEY, String(this.lastInterstitialMatch));
+      localStorage.setItem(INTERSTITIAL_LAST_MATCH_KEY, String(this.lastInterstitialMatch));
+      localStorage.setItem(INTERSTITIAL_LAST_TIME_KEY, String(this.lastInterstitialTimeMs));
     } catch {
       // no-op
     }
   }
 
   /**
-   * Frequency-capped post-match Interstitial ad.
-   * Only triggers once per N completed matches (default: 2) at natural screen transitions.
+   * Frequency-capped post-match Interstitial ad with time cooldown.
+   * Persists across sessions so casual players still hit the cadence,
+   * while preventing back-to-back ads during rapid review drills.
    */
   public async maybeShowInterstitial(): Promise<boolean> {
     if (!this.shouldShowInterstitialNow()) {
       return false;
     }
-    this.markInterstitialConsumed();
 
     if (!this.isNative()) {
       if (this.activePreview) {
         return false;
       }
+      this.markInterstitialConsumed();
       return new Promise<boolean>(resolve => {
         this.emitPreview({
           type: 'interstitial',
@@ -309,6 +344,7 @@ class AdManager {
       if (!this.interstitialLoaded) {
         return false;
       }
+      this.markInterstitialConsumed();
       await AdMob.showInterstitial();
       this.interstitialLoaded = false;
       void this.preloadInterstitial();
@@ -321,21 +357,21 @@ class AdManager {
   }
 
   /**
-   * Opt-in Rewarded Video Ad for unlocking a free hint with 0 point penalty.
-   * Resolves `true` only when the reward is legitimately earned.
+   * Generic opt-in Rewarded Video Ad helper with explicit availability status.
+   * Resolves 'earned' only when the reward callback legitimately succeeds.
    */
-  public async showRewardedHint(): Promise<boolean> {
+  public async showRewardedAd(rewardLabel: string): Promise<RewardedAdResult> {
     if (!this.isNative()) {
       if (this.activePreview) {
-        return false;
+        return 'unavailable';
       }
-      return new Promise<boolean>(resolve => {
+      return new Promise<RewardedAdResult>(resolve => {
         this.emitPreview({
           type: 'rewarded',
           adUnitId: this.getAdUnitId('rewarded'),
           isTesting: this.isTestingMode(),
-          rewardLabel: 'Free Hint (0 pt penalty)',
-          onComplete: earned => resolve(earned)
+          rewardLabel,
+          onComplete: earned => resolve(earned ? 'earned' : 'dismissed')
         });
       });
     }
@@ -345,17 +381,25 @@ class AdManager {
         await this.preloadRewarded();
       }
       if (!this.rewardedLoaded) {
-        return false;
+        return 'unavailable';
       }
       const reward = await AdMob.showRewardVideoAd();
       this.rewardedLoaded = false;
       void this.preloadRewarded();
-      return Boolean(reward && reward.amount > 0);
+      return reward && reward.amount > 0 ? 'earned' : 'dismissed';
     } catch {
       this.rewardedLoaded = false;
       void this.preloadRewarded();
-      return false;
+      return 'unavailable';
     }
+  }
+
+  /**
+   * Opt-in Rewarded Video Ad for unlocking a free hint with 0 point penalty.
+   */
+  public async showRewardedHint(): Promise<boolean> {
+    const result = await this.showRewardedAd('Free Hint (0 pt penalty)');
+    return result === 'earned';
   }
 
   /**

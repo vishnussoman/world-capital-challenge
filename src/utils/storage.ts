@@ -363,6 +363,60 @@ export function recordGameSession(
   return { newAchievements: newlyUnlocked, newlyUnlockedStage, stats };
 }
 
+/**
+ * Applies rewarded bonus points (e.g. 2x Match Score) to the most recently saved
+ * match entry without double-counting totalGames or questions.
+ */
+export function applyBonusPointsToLatestSession(
+  difficulty: 1 | 2 | 3 | 4,
+  bonusPoints: number,
+  options?: { isDailyChallenge?: boolean; dailyDateKey?: string }
+): { newAchievements: Achievement[]; stats: PlayerStats } {
+  const stats = loadPlayerStats();
+  if (bonusPoints <= 0) {
+    return { newAchievements: [], stats };
+  }
+
+  let updatedScore = bonusPoints;
+  if (stats.history.length > 0) {
+    stats.history[0] = {
+      ...stats.history[0],
+      score: stats.history[0].score + bonusPoints
+    };
+    updatedScore = stats.history[0].score;
+  }
+
+  if (options?.isDailyChallenge) {
+    const dateKey = options.dailyDateKey || getTodayDateKey();
+    if (stats.dailyResults[dateKey]) {
+      stats.dailyResults[dateKey] = {
+        ...stats.dailyResults[dateKey],
+        score: stats.dailyResults[dateKey].score + bonusPoints
+      };
+    }
+  } else {
+    stats.highScores[difficulty] = Math.max(stats.highScores[difficulty] || 0, updatedScore);
+  }
+
+  const newlyUnlocked: Achievement[] = [];
+  const unlock = (id: string) => {
+    const ach = stats.achievements.find(a => a.id === id);
+    if (ach && !ach.unlocked) {
+      ach.unlocked = true;
+      ach.unlockedAt = Date.now();
+      newlyUnlocked.push(ach);
+    }
+  };
+
+  if (updatedScore >= 1000) unlock('score_1000');
+  if (!options?.isDailyChallenge && difficulty === 4 && updatedScore >= 1500) {
+    unlock('master_conqueror');
+  }
+
+  savePlayerStats(stats);
+  return { newAchievements: newlyUnlocked, stats };
+}
+
 export function resetPlayerStats(): PlayerStats {
   const fresh = createEmptyStats();
   savePlayerStats(fresh);

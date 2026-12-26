@@ -7,7 +7,7 @@
  * sequential stage progression, and offline geography mastery.
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { HomeScreen } from './components/HomeScreen';
 import { QuizScreen } from './components/QuizScreen';
 import { PracticeScreen } from './components/PracticeScreen';
@@ -49,6 +49,8 @@ export default function App() {
   const [isCompactViewport, setIsCompactViewport] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 768 : true
   );
+  const bottomNavRef = useRef<HTMLDivElement | null>(null);
+  const [bottomNavHeightDp, setBottomNavHeightDp] = useState<number>(56);
   const isNativeApp = adManager.isNative();
 
   useEffect(() => {
@@ -57,6 +59,31 @@ export default function App() {
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
+
+  // Measure actual bottom nav height (includes Android gesture-bar safe-area inset)
+  // so the native AdMob banner never overlaps navigation icons.
+  useEffect(() => {
+    if (gameScreen === 'quiz') return;
+    const measure = () => {
+      const el = bottomNavRef.current;
+      if (el) {
+        const rect = el.getBoundingClientRect();
+        if (rect.height > 0) {
+          setBottomNavHeightDp(Math.ceil(rect.height));
+          return;
+        }
+      }
+      setBottomNavHeightDp(frameMode === 'phone' || isCompactViewport ? 56 : 0);
+    };
+    measure();
+    if (typeof ResizeObserver !== 'undefined' && bottomNavRef.current) {
+      const observer = new ResizeObserver(measure);
+      observer.observe(bottomNavRef.current);
+      return () => observer.disconnect();
+    }
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [gameScreen, frameMode, isCompactViewport]);
 
   // Player Local Statistics (Offline persistent storage)
   const [playerStats, setPlayerStats] = useState<PlayerStats>(loadPlayerStats);
@@ -310,15 +337,16 @@ export default function App() {
                 <AdOverlayModal />
               </div>
 
-              {/* Safe Adaptive Banner Slot (Only on Home & Stats — never during active Quiz gameplay) */}
+              {/* Safe Adaptive Banner Slot (Home, Explorer & Stats — never during active Quiz gameplay) */}
               <AdBannerSlot
-                visible={gameScreen === 'home' || gameScreen === 'stats'}
-                bottomMarginDp={frameMode === 'phone' || isCompactViewport ? 56 : 0}
+                visible={gameScreen === 'home' || gameScreen === 'practice' || gameScreen === 'stats'}
+                bottomMarginDp={frameMode === 'phone' || isCompactViewport ? bottomNavHeightDp : 0}
               />
 
               {/* Bottom Navigation Bar (Shown on Mobile or Phone Frame — hidden on Tablet/Desktop where top nav is active) */}
               {gameScreen !== 'quiz' && (
                 <div
+                  ref={bottomNavRef}
                   className={`${
                     frameMode === 'phone' ? 'grid' : 'grid md:hidden'
                   } grid-cols-3 items-center min-h-14 pb-[env(safe-area-inset-bottom)] bg-slate-950/95 border-t border-slate-800/90 backdrop-blur-xl shrink-0 select-none z-30 px-2`}

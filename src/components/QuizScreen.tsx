@@ -20,6 +20,7 @@ import { InteractiveMap } from './InteractiveMap';
 import { soundManager } from '../utils/soundEffects';
 import {
   Achievement,
+  applyBonusPointsToLatestSession,
   getTodayDateKey,
   PlayerStats,
   recordGameSession,
@@ -126,12 +127,20 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
   const [timeLeft, setTimeLeft] = useState<number>(diffConfig.timePerQuestion);
   const [hintsRevealed, setHintsRevealed] = useState(0);
   const [freeHintsUsed, setFreeHintsUsed] = useState(0);
+  const [reviveUsed, setReviveUsed] = useState(false);
+  const [reviveOfferActive, setReviveOfferActive] = useState(false);
+  const [eliminatedOptions, setEliminatedOptions] = useState<string[]>([]);
+  const [scoreDoubled, setScoreDoubled] = useState(false);
+  const [adNotice, setAdNotice] = useState<string | null>(null);
   const [isWatchingAd, setIsWatchingAd] = useState(false);
   const [isTransitioning, setIsTransitioning] = useState(false);
   const [isZenMode, setIsZenMode] = useState(false);
   const [isLockingOn, setIsLockingOn] = useState(false);
   const timerRef = useRef<number | null>(null);
   const advanceTimeoutRef = useRef<number | null>(null);
+  const adNoticeTimeoutRef = useRef<number | null>(null);
+  const streakBeforeMissRef = useRef<number>(0);
+  const pendingAdvanceRef = useRef<(() => void) | null>(null);
 
   const clearPendingTimers = useCallback(() => {
     if (timerRef.current !== null) {
@@ -142,6 +151,22 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
       clearTimeout(advanceTimeoutRef.current);
       advanceTimeoutRef.current = null;
     }
+    if (adNoticeTimeoutRef.current !== null) {
+      clearTimeout(adNoticeTimeoutRef.current);
+      adNoticeTimeoutRef.current = null;
+    }
+    pendingAdvanceRef.current = null;
+  }, []);
+
+  const showTempAdNotice = useCallback((message: string) => {
+    setAdNotice(message);
+    if (adNoticeTimeoutRef.current !== null) {
+      clearTimeout(adNoticeTimeoutRef.current);
+    }
+    adNoticeTimeoutRef.current = window.setTimeout(() => {
+      setAdNotice(null);
+      adNoticeTimeoutRef.current = null;
+    }, 3000);
   }, []);
 
   // Ensure all active intervals and delayed transitions are cancelled on unmount
@@ -197,6 +222,11 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
     setShareCopied(false);
     setDualStageChoice(null);
     setFreeHintsUsed(0);
+    setReviveUsed(false);
+    setReviveOfferActive(false);
+    setEliminatedOptions([]);
+    setScoreDoubled(false);
+    setAdNotice(null);
     setConfirmExit(false);
     setStage(effectiveMode === 'capital_only' ? 'capital_quiz' : 'country_quiz');
   }, [effectiveDifficulty, effectiveMode, region, isDailyChallenge, initialCountry, buildShuffledDeck]);
@@ -249,6 +279,9 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
     setIsAnsweringLocked(false);
     setHintsRevealed(0);
     setFreeHintsUsed(0);
+    setReviveOfferActive(false);
+    setEliminatedOptions([]);
+    setAdNotice(null);
     setTimeLeft(diffConfig.timePerQuestion);
 
     // 1.4s grace period while camera flies and locks on target country
@@ -327,15 +360,23 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
     } else {
       soundManager.playWrong();
       setLastPointsEarned(0);
-      setStreak(0);
+      streakBeforeMissRef.current = streak;
     }
 
-    // Advance flow (tracked via ref so exit/unmount/restart cancels cleanly)
+    const offerRevive = !isCorrect && !reviveUsed && (streak >= 1 || choice === 'TIME_OUT');
+
     if (advanceTimeoutRef.current !== null) {
       clearTimeout(advanceTimeoutRef.current);
-    }
-    advanceTimeoutRef.current = window.setTimeout(() => {
       advanceTimeoutRef.current = null;
+    }
+
+    const proceed = () => {
+      advanceTimeoutRef.current = null;
+      pendingAdvanceRef.current = null;
+      setReviveOfferActive(false);
+      if (!isCorrect) {
+        setStreak(0);
+      }
       if (isCountryPhase) {
         if (effectiveMode === 'dual') {
           setDualStageChoice({ isCorrect, choice });
@@ -358,7 +399,18 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
           advanceRound(undefined, undefined, isCorrect, choice, nextScore, nextMaxStreak);
         }
       }
-    }, 1600);
+    };
+
+    if (offerRevive) {
+      setReviveOfferActive(true);
+      pendingAdvanceRef.current = proceed;
+      advanceTimeoutRef.current = window.setTimeout(proceed, 4500);
+    } else {
+      if (!isCorrect) {
+        setStreak(0);
+      }
+      advanceTimeoutRef.current = window.setTimeout(proceed, 1600);
+    }
   };
 
   const advanceRound = (
@@ -499,11 +551,118 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
     soundManager.playClick();
     setIsWatchingAd(true);
     try {
-      const earned = await adManager.showRewardedHint();
-      if (earned) {
+      const result = await adManager.showRewardedAd('Free Hint (0 pt penalty)');
+      if (result === 'earned') {
         soundManager.playCorrect();
         setHintsRevealed(prev => prev + 1);
         setFreeHintsUsed(prev => prev + 1);
+      } else if (result === 'unavailable') {
+        showTempAdNotice('Ad unavailable right now — try offline hint');
+      }
+    } finally {
+      setIsWatchingAd(false);
+    }
+  };
+
+  // Once-per-match Rewarded Ad revive on wrong answer or timeout (keeps streak + removes a wrong option)
+  const handleReviveWithAd = async () => {
+    if (!reviveOfferActive || reviveUsed || isWatchingAd || !currentCountry) return;
+    soundManager.playClick();
+    if (advanceTimeoutRef.current !== null) {
+      clearTimeout(advanceTimeoutRef.current);
+      advanceTimeoutRef.current = null;
+    }
+
+    const label =
+      streakBeforeMissRef.current > 0
+        ? `Retry & Keep ${streakBeforeMissRef.current}x Streak`
+        : 'Retry This Question';
+
+    setIsWatchingAd(true);
+    try {
+      const result = await adManager.showRewardedAd(label);
+      if (result === 'earned') {
+        soundManager.playCorrect();
+        const isCountryPhaseNow = stage === 'country_quiz';
+        const correctOpt = isCountryPhaseNow ? currentCountry.name : currentCountry.capital;
+        const activeOptions = isCountryPhaseNow ? countryOptions : capitalOptions;
+
+        const nextEliminated = new Set(eliminatedOptions);
+        if (selectedAnswer && selectedAnswer !== 'TIME_OUT' && selectedAnswer !== correctOpt) {
+          nextEliminated.add(selectedAnswer);
+        } else {
+          const removable = activeOptions.filter(opt => opt !== correctOpt && !nextEliminated.has(opt));
+          if (removable.length > 0) {
+            nextEliminated.add(removable[Math.floor(Math.random() * removable.length)]);
+          }
+        }
+
+        setReviveUsed(true);
+        setReviveOfferActive(false);
+        pendingAdvanceRef.current = null;
+        setEliminatedOptions(Array.from(nextEliminated));
+        setSelectedAnswer(null);
+        setIsAnswerCorrect(null);
+        setIsAnsweringLocked(false);
+        setTimeLeft(Math.max(15, Math.min(diffConfig.timePerQuestion, 25)));
+      } else {
+        if (result === 'unavailable') {
+          showTempAdNotice('Ad unavailable right now');
+        }
+        const proceed = pendingAdvanceRef.current;
+        if (proceed) proceed();
+      }
+    } finally {
+      setIsWatchingAd(false);
+    }
+  };
+
+  const handleSkipRevive = () => {
+    if (!reviveOfferActive || isWatchingAd) return;
+    soundManager.playClick();
+    if (advanceTimeoutRef.current !== null) {
+      clearTimeout(advanceTimeoutRef.current);
+      advanceTimeoutRef.current = null;
+    }
+    const proceed = pendingAdvanceRef.current;
+    if (proceed) proceed();
+  };
+
+  // Summary screen Rewarded Ad to double the match score
+  const handleDoubleScore = async () => {
+    if (scoreDoubled || score <= 0 || isWatchingAd || isTransitioning) return;
+    soundManager.playClick();
+    setIsWatchingAd(true);
+    try {
+      const bonus = score;
+      const result = await adManager.showRewardedAd(`Double Score (+${bonus.toLocaleString()} pts)`);
+      if (result === 'earned') {
+        setScore(prev => prev + bonus);
+        setScoreDoubled(true);
+        const { newAchievements, stats } = applyBonusPointsToLatestSession(
+          effectiveDifficulty,
+          bonus,
+          {
+            isDailyChallenge: isDailyChallenge && !isReviewDrill,
+            dailyDateKey: getTodayDateKey()
+          }
+        );
+        if (newAchievements.length > 0) {
+          setUnlockedAchievements(prev => [...prev, ...newAchievements]);
+        }
+        onStatsUpdated(stats);
+        soundManager.playVictory();
+        try {
+          confetti({
+            particleCount: 70,
+            spread: 80,
+            origin: { y: 0.55 }
+          });
+        } catch {
+          // no-op
+        }
+      } else if (result === 'unavailable') {
+        showTempAdNotice('Ad unavailable right now — check your connection');
       }
     } finally {
       setIsWatchingAd(false);
@@ -524,6 +683,11 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
     setShareCopied(false);
     setDualStageChoice(null);
     setFreeHintsUsed(0);
+    setReviveUsed(false);
+    setReviveOfferActive(false);
+    setEliminatedOptions([]);
+    setScoreDoubled(false);
+    setAdNotice(null);
     setConfirmExit(false);
     setStage(effectiveMode === 'capital_only' ? 'capital_quiz' : 'country_quiz');
   };
@@ -651,7 +815,7 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
         d: 3, '4': 3
       };
       const idx = keyMap[key];
-      if (idx !== undefined && options[idx]) {
+      if (idx !== undefined && options[idx] && !eliminatedOptions.includes(options[idx])) {
         e.preventDefault();
         handleAnswerRef.current(options[idx]);
       }
@@ -659,7 +823,7 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [stage, isAnsweringLocked, isWatchingAd, confirmExit, countryOptions, capitalOptions]);
+  }, [stage, isAnsweringLocked, isWatchingAd, confirmExit, countryOptions, capitalOptions, eliminatedOptions]);
 
   if (stage === 'summary') {
     const totalPossible = history.length * (effectiveMode === 'dual' ? 2 : 1);
@@ -741,6 +905,39 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Rewarded 2x Match Score CTA */}
+        {score > 0 && !scoreDoubled && (
+          <button
+            type="button"
+            disabled={isWatchingAd || isTransitioning}
+            onClick={() => void handleDoubleScore()}
+            className="w-full min-h-[48px] py-3 px-4 rounded-2xl bg-gradient-to-r from-emerald-500/20 via-amber-500/15 to-emerald-500/20 hover:from-emerald-500/30 hover:to-emerald-500/30 border border-emerald-400/45 text-emerald-200 font-bold text-xs flex items-center justify-between gap-3 transition-all cursor-pointer disabled:opacity-50 shadow-md shadow-emerald-950/30"
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <PlayCircle className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span className="truncate">
+                Watch Short Ad · Double Score (+{score.toLocaleString()} pts)
+              </span>
+            </span>
+            <span className="px-2 py-0.5 rounded-md bg-emerald-500 text-slate-950 font-mono text-[10px] font-black shrink-0">
+              2x
+            </span>
+          </button>
+        )}
+
+        {scoreDoubled && (
+          <div className="px-3.5 py-2.5 rounded-2xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-xs font-semibold flex items-center justify-center gap-2">
+            <Sparkles className="w-4 h-4 shrink-0" />
+            <span>2x Bonus Score Applied to Your Records!</span>
+          </div>
+        )}
+
+        {adNotice && (
+          <div className="px-3 py-2 rounded-xl bg-slate-800/90 border border-slate-700 text-slate-300 text-xs text-center">
+            {adNotice}
+          </div>
+        )}
 
         {/* Newly Unlocked Stage Celebration Banner */}
         {unlockedStage && (
@@ -1197,6 +1394,7 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
             {currentOptions.map((option, idx) => {
               const isSelected = selectedAnswer === option;
               const isCorrectTarget = option === targetAnswer;
+              const isEliminated = eliminatedOptions.includes(option);
               const letterKey = ['A', 'B', 'C', 'D'][idx] || `${idx + 1}`;
 
               let btnStyle =
@@ -1217,13 +1415,16 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
                   btnStyle = 'opacity-35 bg-slate-900/50 border-slate-800/80 text-slate-500';
                   badgeStyle = 'bg-slate-800/40 text-slate-600';
                 }
+              } else if (isEliminated) {
+                btnStyle = 'opacity-25 bg-slate-900/40 border-slate-800/60 text-slate-500 line-through cursor-not-allowed';
+                badgeStyle = 'bg-slate-800/40 text-slate-600';
               }
 
               return (
                 <button
                   key={idx}
                   type="button"
-                  disabled={isAnsweringLocked || isWatchingAd}
+                  disabled={isAnsweringLocked || isWatchingAd || isEliminated}
                   onClick={() => handleAnswer(option)}
                   className={`group w-full min-h-[48px] py-2.5 px-3 rounded-xl border text-left text-xs sm:text-sm font-semibold flex items-center justify-between transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${btnStyle}`}
                 >
@@ -1245,6 +1446,12 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
               );
             })}
           </div>
+
+          {adNotice && !isAnsweringLocked && (
+            <div className="mb-1.5 px-3 py-1.5 rounded-lg bg-slate-800/90 border border-slate-700 text-[11px] text-slate-300 text-center shrink-0">
+              {adNotice}
+            </div>
+          )}
 
           {/* Explicit Status Feedback Banner & Factoid */}
           {isAnsweringLocked && currentCountry ? (
@@ -1283,10 +1490,36 @@ export const QuizScreen: React.FC<QuizScreenProps> = ({
                 )}
               </div>
 
-              <div className="p-2.5 rounded-xl bg-slate-800/60 border border-slate-700/60 text-[11px] text-slate-300 line-clamp-2">
-                <span className="text-amber-400 font-semibold">Did you know? </span>
-                {currentCountry.funFact}
-              </div>
+              {reviveOfferActive ? (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isWatchingAd}
+                    onClick={() => void handleReviveWithAd()}
+                    className="flex-1 min-h-[40px] px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 shadow-md shadow-emerald-950/40"
+                  >
+                    <PlayCircle className="w-4 h-4 shrink-0" />
+                    <span className="truncate">
+                      {streakBeforeMissRef.current > 0
+                        ? `Keep ${streakBeforeMissRef.current}x Streak · Retry`
+                        : 'Second Chance · Retry'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isWatchingAd}
+                    onClick={handleSkipRevive}
+                    className="min-h-[40px] px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-xs font-semibold transition-colors cursor-pointer shrink-0 disabled:opacity-50"
+                  >
+                    Skip
+                  </button>
+                </div>
+              ) : (
+                <div className="p-2.5 rounded-xl bg-slate-800/60 border border-slate-700/60 text-[11px] text-slate-300 line-clamp-2">
+                  <span className="text-amber-400 font-semibold">Did you know? </span>
+                  {currentCountry.funFact}
+                </div>
+              )}
             </div>
           ) : (
             <div className="hidden @4xl:block text-[11px] text-slate-500 text-center pt-1">
